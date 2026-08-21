@@ -10,6 +10,7 @@ from langgraph.types import interrupt
 
 from app.agent.fallback import run_fallback
 from app.agent.graph import run_llm
+from app.agent.subagents import delegations_from_spans
 from app.agent.tools import ToolContext, new_run_id, persist_run
 from app.config import settings
 
@@ -96,7 +97,8 @@ def run_orchestrator(db, user: dict, message: str, thread_id: str | None = None)
             "pending_approval_id": pending,
             "interrupted": bool(pending),
             "latency_ms": latency,
-            "mode": "llm" if settings.llm_api_key else "rules",
+            "mode": "llm-supervisor" if settings.llm_api_key else "rules-supervisor",
+            "delegations": delegations_from_spans(ctx.spans),
         }
     finally:
         _CTX.reset(token)

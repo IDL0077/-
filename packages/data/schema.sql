@@ -46,6 +46,7 @@ CREATE TABLE products (
     price           NUMERIC(12, 2) NOT NULL,
     cost            NUMERIC(12, 2) NOT NULL,
     status          TEXT NOT NULL DEFAULT 'on_sale',
+    specs           TEXT NOT NULL DEFAULT '',
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -63,6 +64,8 @@ CREATE TABLE orders (
     payment_amount      NUMERIC(12, 2) NOT NULL DEFAULT 0,
     discount_amount     NUMERIC(12, 2) NOT NULL DEFAULT 0,
     refund_amount       NUMERIC(12, 2) NOT NULL DEFAULT 0,
+    tracking_no         TEXT NOT NULL DEFAULT '',
+    remark              TEXT NOT NULL DEFAULT '',
     created_at          TIMESTAMPTZ NOT NULL
 );
 
@@ -90,6 +93,9 @@ CREATE TABLE reviews (
     product_id      TEXT NOT NULL REFERENCES products(id),
     rating          SMALLINT NOT NULL,
     content         TEXT NOT NULL,
+    reply           TEXT NOT NULL DEFAULT '',
+    replied_at      TIMESTAMPTZ,
+    replied_by      INTEGER REFERENCES staff_users(id),
     created_at      TIMESTAMPTZ NOT NULL
 );
 
@@ -167,7 +173,9 @@ CREATE TABLE knowledge_documents (
     title       TEXT NOT NULL,
     category    TEXT NOT NULL,
     content     TEXT NOT NULL,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    version     INTEGER NOT NULL DEFAULT 1,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE knowledge_chunks (
@@ -214,4 +222,75 @@ CREATE TABLE audit_logs (
 
 CREATE TABLE IF NOT EXISTS business_calendar (
     business_date DATE PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS crm_leads (
+    id              SERIAL PRIMARY KEY,
+    name            TEXT NOT NULL,
+    company         TEXT NOT NULL DEFAULT '',
+    contact         TEXT NOT NULL DEFAULT '',
+    stage           TEXT NOT NULL DEFAULT 'new',
+    potential       TEXT NOT NULL DEFAULT 'medium',
+    channel         TEXT NOT NULL DEFAULT '',
+    city            TEXT NOT NULL DEFAULT '',
+    note            TEXT NOT NULL DEFAULT '',
+    owner_id        INTEGER REFERENCES staff_users(id),
+    next_follow_at  DATE,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS crm_followups (
+    id              SERIAL PRIMARY KEY,
+    lead_id         INTEGER NOT NULL REFERENCES crm_leads(id) ON DELETE CASCADE,
+    content         TEXT NOT NULL,
+    created_by      INTEGER REFERENCES staff_users(id),
+    next_at         DATE,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS quotes (
+    id              SERIAL PRIMARY KEY,
+    lead_id         INTEGER REFERENCES crm_leads(id) ON DELETE SET NULL,
+    product_id      TEXT NOT NULL REFERENCES products(id),
+    qty             INTEGER NOT NULL DEFAULT 1,
+    unit_price      NUMERIC(12, 2) NOT NULL,
+    total           NUMERIC(12, 2) NOT NULL,
+    margin_pct      NUMERIC(8, 4),
+    status          TEXT NOT NULL DEFAULT 'draft',
+    valid_until     DATE,
+    terms           TEXT NOT NULL DEFAULT '',
+    created_by      INTEGER REFERENCES staff_users(id),
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS sops (
+    id              SERIAL PRIMARY KEY,
+    title           TEXT NOT NULL,
+    stage           TEXT NOT NULL DEFAULT 'ops',
+    steps           TEXT NOT NULL DEFAULT '',
+    script          TEXT NOT NULL DEFAULT '',
+    notes           TEXT NOT NULL DEFAULT '',
+    version         INTEGER NOT NULL DEFAULT 1,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS traffic_daily (
+    stat_date       DATE NOT NULL,
+    channel         TEXT NOT NULL,
+    visits          INTEGER NOT NULL DEFAULT 0,
+    orders_count    INTEGER NOT NULL DEFAULT 0,
+    gmv             NUMERIC(12, 2) NOT NULL DEFAULT 0,
+    PRIMARY KEY (stat_date, channel)
+);
+
+CREATE TABLE IF NOT EXISTS alert_rules (
+    id              SERIAL PRIMARY KEY,
+    name            TEXT NOT NULL,
+    metric          TEXT NOT NULL,
+    op              TEXT NOT NULL DEFAULT 'lt',
+    threshold       NUMERIC(12, 4) NOT NULL,
+    enabled         BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );

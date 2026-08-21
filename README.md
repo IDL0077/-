@@ -41,4 +41,8 @@ docker compose run --rm api python /packages/data/seed.py
 
 打开 http://localhost:3000 。账号见 [docs/v1-scope.md](docs/v1-scope.md)，密码 `demo123`。
 
-未配置 `LLM_API_KEY` 时，助手走规则路由 + Tool，看板与审批仍可用。
+主管 `manager@shop.local` 可在左侧「产品库 → 导入」上传 CSV 或手工录入（商品 / 库存 / 订单 / 订单行 / 广告日统计）。先下载模板，预览通过后再写入。手工保存的 SKU 在产品库商品 Tab 按编码查找。
+
+未配置 `LLM_API_KEY` 时，助手走规则编排 + 子智能体 + Tool，看板与审批仍可用。左侧「子智能体」可查看专项 Agent 与已接入 Skill。
+
+侧边栏里的流量分析、竞品分析、AI 策略建议、报表中心、操作日志、权限与系统已接上模拟库：流量用广告点击近似访问；策略按库存/毛利/ROAS 规则出一周动作；周报可导出 Markdown；主管可启停账号、改角色。
