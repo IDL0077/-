@@ -6,7 +6,8 @@ import { api } from "@/lib/api";
 import { useMe } from "@/lib/role";
 import { PageHeader } from "@/components/PageHeader";
 
-type Msg = { role: "user" | "assistant"; text: string; pending?: number | null; runId?: string };
+type Delegation = { id: string; label: string; skills?: string[] };
+type Msg = { role: "user" | "assistant"; text: string; pending?: number | null; runId?: string; delegations?: Delegation[] };
 
 export default function AssistantPage() {
   const me = useMe();
@@ -35,11 +36,22 @@ export default function AssistantPage() {
     setMsgs((m) => [...m, { role: "user", text: message }]);
     setBusy(true);
     try {
-      const data = await api<{ answer: string; pending_approval_id: number | null; run_id: string }>(
-        "/api/agent/chat",
-        { method: "POST", body: JSON.stringify({ message }) },
-      );
-      setMsgs((m) => [...m, { role: "assistant", text: data.answer, pending: data.pending_approval_id, runId: data.run_id }]);
+      const data = await api<{
+        answer: string;
+        pending_approval_id: number | null;
+        run_id: string;
+        delegations?: Delegation[];
+      }>("/api/agent/chat", { method: "POST", body: JSON.stringify({ message }) });
+      setMsgs((m) => [
+        ...m,
+        {
+          role: "assistant",
+          text: data.answer,
+          pending: data.pending_approval_id,
+          runId: data.run_id,
+          delegations: data.delegations,
+        },
+      ]);
     } catch (e) {
       setMsgs((m) => [...m, { role: "assistant", text: e instanceof Error ? e.message : "失败" }]);
     } finally {
@@ -56,13 +68,13 @@ export default function AssistantPage() {
     <div className="flex min-h-0 flex-1 flex-col p-6">
       <PageHeader
         title="运营助手"
-        subtitle={`${me.role_name} · 查数、归因、建任务；改预算需要审批后才会执行。`}
+        subtitle={`${me.role_name} · 编排层会委派销售/商品/广告等子智能体；改预算需要审批后才会执行。`}
       />
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-white shadow-sm">
         <div ref={box} className="min-h-0 flex-1 space-y-3 overflow-auto px-5 py-4">
           {msgs.length === 0 ? (
             <div className="rounded-lg bg-slate-50 p-4 text-sm leading-6 text-slate-600">
-              直接提问，或点下面当前身份的常用问法。分析过程可在 Trace 里核对。
+              直接提问，或点下面当前身份的常用问法。分析过程可在 Trace 里核对，子智能体列表在左侧「子智能体」。
             </div>
           ) : null}
           {msgs.map((m, i) => (
@@ -75,6 +87,15 @@ export default function AssistantPage() {
               }
             >
               <div className="whitespace-pre-wrap">{m.text}</div>
+              {m.delegations?.length ? (
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {m.delegations.map((d) => (
+                    <span key={d.id} className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] text-indigo-700">
+                      {d.label}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
               {m.pending ? (
                 <Link href="/approvals" className="mt-2 inline-block text-xs text-amber-700">
                   待审批 #{m.pending}

@@ -12,12 +12,14 @@ import { Topbar } from "@/components/Topbar";
 function Shell({ children }: { children: React.ReactNode }) {
   const [me, setMe] = useState<Me | null>(null);
   const [date, setDate] = useState<string>();
+  const [bootError, setBootError] = useState("");
   const router = useRouter();
   const { tick, bump } = useRefresh();
   const pathname = usePathname();
   const hideRail = pathname === "/assistant";
 
   const load = useCallback(() => {
+    setBootError("");
     api<Me>("/api/auth/me")
       .then((u) => {
         setMe(u);
@@ -25,7 +27,14 @@ function Shell({ children }: { children: React.ReactNode }) {
           .then((r) => setDate(r.business_date))
           .catch(() => undefined);
       })
-      .catch(() => router.replace("/login"));
+      .catch((e) => {
+        const msg = e instanceof Error ? e.message : "加载失败";
+        if (msg === "未登录") {
+          router.replace("/login");
+          return;
+        }
+        setBootError(msg);
+      });
   }, [router]);
 
   useEffect(() => {
@@ -33,7 +42,23 @@ function Shell({ children }: { children: React.ReactNode }) {
   }, [load, tick]);
 
   if (!me) {
-    return <div className="grid min-h-screen place-items-center text-slate-400">加载工作台…</div>;
+    return (
+      <div className="grid min-h-screen place-items-center p-6 text-center">
+        {bootError ? (
+          <div className="space-y-3">
+            <p className="text-red-600">{bootError}</p>
+            <button type="button" className="rounded-lg bg-blue-600 px-4 py-2 text-sm text-white" onClick={load}>
+              重试
+            </button>
+            <button type="button" className="ml-2 text-sm text-blue-700" onClick={() => router.replace("/login")}>
+              去登录
+            </button>
+          </div>
+        ) : (
+          <div className="text-slate-400">加载工作台…</div>
+        )}
+      </div>
+    );
   }
 
   return (

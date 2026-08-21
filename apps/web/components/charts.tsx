@@ -188,6 +188,18 @@ function ScrollPlot({
   );
 }
 
+export function NamedTrend({
+  dates,
+  lines,
+  onIndexClick,
+}: {
+  dates: string[];
+  lines: SeriesLine[];
+  onIndexClick?: (i: number) => void;
+}) {
+  return <ScrollPlot dates={dates} lines={lines} onIndexClick={onIndexClick} />;
+}
+
 export function SeriesChart({
   rows,
   color = "#2563eb",

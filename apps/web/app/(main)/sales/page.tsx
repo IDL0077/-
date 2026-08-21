@@ -57,7 +57,7 @@ function SalesInner() {
 
   return (
     <div className="space-y-5 p-6">
-      <PageHeader title="销售分析" subtitle="近 30 日 GMV / 订单，以及今日类目构成。没有独立流量表，渠道来源下一轮再补。" />
+      <PageHeader title="销售分析" subtitle="近 30 日 GMV / 订单，以及今日类目构成。流量与渠道见「流量分析」。" />
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
         <div className="rounded-xl border bg-white p-4 shadow-sm">
           <div className="text-xs text-slate-500">近 30 日 GMV</div>

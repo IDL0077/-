@@ -12,11 +12,19 @@ from pydantic import BaseModel
 from app.agent.tools import TOOL_REGISTRY, ToolContext, wrap
 from app.config import settings
 
-SYSTEM = """你是品牌内部电商运营 Copilot，不是客服机器人。
-根据工具返回的数据给出：结论、原因、建议。数字必须来自工具，禁止编造。
+SYSTEM = """你是品牌内部电商运营 Copilot 的编排助手（Supervisor）。
+用户只面对你。把具体查数与分析委派给子智能体，不要自己编造数字。
+可以并行调用多个子智能体，再综合：结论、原因、建议。
+写操作只能通过广告子智能体提交预算审批，或通过任务子智能体建任务。禁止声称已经改了预算。
+若子智能体返回缺少权限，直接告诉用户需要哪个角色。
+回答使用简体中文。管理层只给汇总。
+"""
+
+SPECIALIST_SYSTEM = """你是品牌内部电商运营 Copilot 的子智能体「{label}」。
+只使用你被授予的工具。数字必须来自工具。
 写操作只能调用 propose_budget_change 或 create_task，禁止声称已经改了预算。
-若工具返回缺少权限，直接告诉用户需要哪个角色/审批。
-回答使用简体中文，条理清晰。管理层只给汇总，不列出用户或订单明细。
+回答使用简体中文，简洁，给结论、依据、建议。
+当前角色：{role_name} ({role})
 """
 
 
@@ -79,6 +87,14 @@ class ReviewArgs(BaseModel):
     days: int = 30
 
 
+class SqlArgs(BaseModel):
+    sql: str
+
+
+class DelegateArgs(BaseModel):
+    task: str
+
+
 ARG_MODELS: dict[str, type[BaseModel]] = {
     "get_product": ProductId,
     "get_product_sales": SalesArgs,
@@ -96,6 +112,7 @@ ARG_MODELS: dict[str, type[BaseModel]] = {
     "get_task": TaskGetArgs,
     "list_pending_approvals": EmptyArgs,
     "get_review_themes": ReviewArgs,
+    "run_readonly_sql": SqlArgs,
 }
 
 
@@ -107,41 +124,102 @@ def _has_perm(ctx: ToolContext, name: str, perm: str) -> bool:
     return perm in ctx.permissions
 
 
-def _allowed_tools(ctx: ToolContext) -> list[StructuredTool]:
+def _tool_from_registry(ctx: ToolContext, name: str) -> StructuredTool | None:
+    meta = TOOL_REGISTRY.get(name)
+    if not meta or not _has_perm(ctx, name, meta["perm"]):
+        return None
+    model = ARG_MODELS[name]
+
+    def _make(n: str):
+        def _inner(**kwargs: Any) -> str:
+            fn = TOOL_REGISTRY[n]["fn"]
+            result = wrap(ctx, n, fn, **kwargs)
+            return json.dumps(result, ensure_ascii=False, default=str)
+
+        return _inner
+
+    return StructuredTool.from_function(
+        name=name,
+        description=f"运营数据工具 {name}",
+        args_schema=model,
+        func=_make(name),
+    )
+
+
+def _allowed_tools(ctx: ToolContext, names: list[str] | None = None) -> list[StructuredTool]:
+    wanted = names or list(TOOL_REGISTRY)
     tools = []
-    for name, meta in TOOL_REGISTRY.items():
-        if not _has_perm(ctx, name, meta["perm"]):
-            continue
-        model = ARG_MODELS[name]
+    for name in wanted:
+        tool = _tool_from_registry(ctx, name)
+        if tool:
+            tools.append(tool)
+    return tools
 
-        def _make(n: str):
-            def _inner(**kwargs: Any) -> str:
-                fn = TOOL_REGISTRY[n]["fn"]
-                result = wrap(ctx, n, fn, **kwargs)
-                return json.dumps(result, ensure_ascii=False, default=str)
 
+def _llm() -> ChatOpenAI:
+    return ChatOpenAI(
+        api_key=settings.llm_api_key,
+        base_url=settings.llm_base_url,
+        model=settings.llm_model,
+        temperature=0.1,
+    )
+
+
+def _last_text(result: dict) -> str:
+    messages = result.get("messages") or []
+    last = messages[-1]
+    content = getattr(last, "content", None) or str(last)
+    return content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+
+
+def run_specialist_llm(ctx: ToolContext, spec, task: str) -> str:
+    from app.agent.subagents import skill_prompt_for
+
+    tools = _allowed_tools(ctx, list(spec.tools))
+    if not tools:
+        return f"「{spec.label}」当前没有可用工具（权限不足）。"
+    prompt = SPECIALIST_SYSTEM.format(
+        label=spec.label,
+        role_name=ctx.user.get("role_name", ""),
+        role=ctx.user.get("role", ""),
+    )
+    extra = skill_prompt_for(spec, task)
+    if extra:
+        prompt += "\n\n按以下 Skill 执行：\n" + extra
+    agent = create_react_agent(_llm(), tools)
+    result = agent.invoke({"messages": [SystemMessage(content=prompt), HumanMessage(content=task)]})
+    return _last_text(result)
+
+
+def _supervisor_tools(ctx: ToolContext) -> list[StructuredTool]:
+    from app.agent.subagents import invoke_subagent, visible_subagents
+
+    tools: list[StructuredTool] = []
+    for spec in visible_subagents(ctx):
+
+        def _make(n: str, label: str, desc: str):
+            def _inner(task: str) -> str:
+                return invoke_subagent(ctx, n, task)
+
+            _inner.__name__ = f"call_{n}"
             return _inner
 
         tools.append(
             StructuredTool.from_function(
-                name=name,
-                description=f"运营数据工具 {name}",
-                args_schema=model,
-                func=_make(name),
+                name=f"call_{spec.id}",
+                description=f"委派给子智能体「{spec.label}」。{spec.description}",
+                args_schema=DelegateArgs,
+                func=_make(spec.id, spec.label, spec.description),
             )
         )
     return tools
 
 
 def run_llm(ctx: ToolContext, message: str) -> str:
-    llm = ChatOpenAI(
-        api_key=settings.llm_api_key,
-        base_url=settings.llm_base_url,
-        model=settings.llm_model,
-        temperature=0.1,
-    )
-    tools = _allowed_tools(ctx)
-    agent = create_react_agent(llm, tools)
+    tools = _supervisor_tools(ctx)
+    if not tools:
+        tools = _allowed_tools(ctx)
+    agent = create_react_agent(_llm(), tools)
     result = agent.invoke(
         {
             "messages": [
@@ -150,7 +228,4 @@ def run_llm(ctx: ToolContext, message: str) -> str:
             ]
         }
     )
-    messages = result.get("messages") or []
-    last = messages[-1]
-    content = getattr(last, "content", None) or str(last)
-    return content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+    return _last_text(result)

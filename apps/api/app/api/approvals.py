@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.agent.tools import apply_campaign_budget
 from app.security import current_user, get_db, require_perm
 
 router = APIRouter(prefix="/api/approvals", tags=["approvals"])
@@ -13,13 +14,6 @@ router = APIRouter(prefix="/api/approvals", tags=["approvals"])
 
 class DecisionIn(BaseModel):
     note: str | None = None
-
-
-def _apply_budget(db: Session, payload: dict) -> None:
-    db.execute(
-        text("UPDATE campaigns SET daily_budget = :b WHERE id = :id"),
-        {"b": payload["new_budget"], "id": payload["campaign_id"]},
-    )
 
 
 @router.get("")
@@ -63,7 +57,9 @@ def approve(
         raise HTTPException(400, "已处理")
     payload = row["payload_json"]
     if row["action_type"] == "campaign_budget":
-        _apply_budget(db, payload)
+        out = apply_campaign_budget(db, user, payload)
+        if out.get("error"):
+            raise HTTPException(400, out["error"])
     db.execute(
         text(
             """

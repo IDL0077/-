@@ -12,15 +12,22 @@ type Task = {
   status: string;
   source: string;
   due_date: string | null;
+  assignee_id: number | null;
   assignee_name: string | null;
 };
+type Staff = { id: number; name: string; role_name: string };
 
 export default function TasksPage() {
   const [items, setItems] = useState<Task[]>([]);
+  const [staff, setStaff] = useState<Staff[]>([]);
   const [title, setTitle] = useState("");
+  const [assignee, setAssignee] = useState("");
 
   function reload() {
     api<{ items: Task[] }>("/api/tasks").then((d) => setItems(d.items));
+    api<{ items: Staff[] }>("/api/tasks/staff")
+      .then((d) => setStaff(d.items))
+      .catch(() => setStaff([]));
   }
 
   useEffect(() => {
@@ -30,7 +37,10 @@ export default function TasksPage() {
   async function create(e: FormEvent) {
     e.preventDefault();
     if (!title.trim()) return;
-    await api("/api/tasks", { method: "POST", body: JSON.stringify({ title, priority: "high" }) });
+    await api("/api/tasks", {
+      method: "POST",
+      body: JSON.stringify({ title, priority: "high", assignee_id: assignee ? Number(assignee) : undefined }),
+    });
     setTitle("");
     reload();
   }
@@ -50,6 +60,14 @@ export default function TasksPage() {
           value={title}
           onChange={(e) => setTitle(e.target.value)}
         />
+        <select className="rounded-lg border px-3 py-2 text-sm" value={assignee} onChange={(e) => setAssignee(e.target.value)}>
+          <option value="">指派给我</option>
+          {staff.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+            </option>
+          ))}
+        </select>
         <button className="rounded-lg bg-blue-600 px-4 text-sm font-medium text-white">创建</button>
       </form>
       <div className="space-y-3">
@@ -66,6 +84,24 @@ export default function TasksPage() {
               <span>{t.priority}</span>
               <span>{t.source}</span>
               <span>{t.assignee_name}</span>
+              {staff.length ? (
+                <select
+                  className="rounded border px-1 py-0.5"
+                  value={t.assignee_id || ""}
+                  onChange={(e) =>
+                    api(`/api/tasks/${t.id}`, {
+                      method: "PATCH",
+                      body: JSON.stringify({ assignee_id: Number(e.target.value) }),
+                    }).then(reload)
+                  }
+                >
+                  {staff.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
               <button className="font-semibold text-blue-700" onClick={() => setStatus(t.id, "in_progress")}>
                 进行中
               </button>

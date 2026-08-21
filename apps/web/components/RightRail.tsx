@@ -8,7 +8,8 @@ import { useMe } from "@/lib/role";
 type Alert = { level: string; title: string; hint: string };
 type Task = { id: number; title: string; priority: string; status: string };
 type Approval = { id: number; action_type: string; requester_name: string };
-type Msg = { role: "user" | "assistant"; text: string; pending?: number | null; runId?: string };
+type Delegation = { id: string; label: string };
+type Msg = { role: "user" | "assistant"; text: string; pending?: number | null; runId?: string; delegations?: Delegation[] };
 
 type Rail = {
   questions: string[];
@@ -40,11 +41,16 @@ export function RightRail({ refreshKey }: { refreshKey: number }) {
     setMsgs((m) => [...m, { role: "user", text: message }]);
     setBusy(true);
     try {
-      const data = await api<{ answer: string; pending_approval_id: number | null; run_id: string }>(
-        "/api/agent/chat",
-        { method: "POST", body: JSON.stringify({ message }) },
-      );
-      setMsgs((m) => [...m, { role: "assistant", text: data.answer, pending: data.pending_approval_id, runId: data.run_id }]);
+      const data = await api<{
+        answer: string;
+        pending_approval_id: number | null;
+        run_id: string;
+        delegations?: Delegation[];
+      }>("/api/agent/chat", { method: "POST", body: JSON.stringify({ message }) });
+      setMsgs((m) => [
+        ...m,
+        { role: "assistant", text: data.answer, pending: data.pending_approval_id, runId: data.run_id, delegations: data.delegations },
+      ]);
     } catch (e) {
       setMsgs((m) => [...m, { role: "assistant", text: e instanceof Error ? e.message : "失败" }]);
     } finally {
@@ -62,7 +68,7 @@ export function RightRail({ refreshKey }: { refreshKey: number }) {
       <div className="flex min-h-0 flex-1 flex-col border-b">
         <div className="border-b px-4 py-3">
           <div className="text-sm font-semibold">AI 运营助手</div>
-          <p className="text-xs text-slate-500">查数、归因、建任务；改预算走审批。</p>
+          <p className="text-xs text-slate-500">编排委派子智能体；改预算走审批。</p>
         </div>
         <div ref={box} className="min-h-0 flex-1 space-y-2 overflow-auto px-3 py-3">
           {msgs.length === 0 ? (
@@ -80,6 +86,15 @@ export function RightRail({ refreshKey }: { refreshKey: number }) {
               }
             >
               <div className="whitespace-pre-wrap">{m.text}</div>
+              {m.delegations?.length ? (
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {m.delegations.map((d) => (
+                    <span key={d.id} className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] text-indigo-700">
+                      {d.label}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
               {m.pending ? (
                 <Link href="/approvals" className="mt-1 inline-block text-[11px] text-amber-700">
                   待审批 #{m.pending}

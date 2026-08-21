@@ -40,7 +40,7 @@ function TraceInner() {
   return (
     <div className="grid grid-cols-1 gap-6 p-6 lg:grid-cols-2">
       <div>
-        <PageHeader title="Agent Trace" subtitle="每次追问走了哪些工具、花了多久。" />
+        <PageHeader title="Agent Trace" subtitle="每次追问委派了哪些子智能体、调用了哪些工具。" />
         <div className="space-y-2">
           {runs.map((r) => (
             <button
@@ -68,7 +68,8 @@ function TraceInner() {
               {detail.spans.map((s, i) => (
                 <li key={i}>
                   <div className="text-sm font-medium">
-                    {s.name} <span className="text-xs text-slate-400">{s.duration_ms}ms</span>
+                    {s.span_type === "subagent" ? "子智能体 · " : ""}
+                    {s.name} <span className="text-xs text-slate-400">{s.span_type} · {s.duration_ms}ms</span>
                   </div>
                   <pre className="mt-1 max-h-40 overflow-auto text-[11px] text-slate-500">
                     {JSON.stringify(s.output_json, null, 2)}

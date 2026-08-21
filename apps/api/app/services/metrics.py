@@ -301,13 +301,13 @@ def campaign_board(db: Session) -> list[dict]:
     rows = db.execute(
         text(
             """
-            SELECT c.id, c.name, c.daily_budget, p.name AS product_name,
+            SELECT c.id, c.name, c.daily_budget, c.product_id, p.name AS product_name,
                    SUM(s.cost) AS cost, SUM(s.gmv) AS gmv
             FROM campaigns c
             JOIN campaign_daily_stats s ON s.campaign_id = c.id
             JOIN products p ON p.id = c.product_id
             WHERE s.stat_date BETWEEN CAST(:d AS date) - 4 AND CAST(:d AS date)
-            GROUP BY c.id, c.name, c.daily_budget, p.name
+            GROUP BY c.id, c.name, c.daily_budget, c.product_id, p.name
             ORDER BY CASE WHEN SUM(s.cost)>0 THEN SUM(s.gmv)/SUM(s.cost) ELSE 0 END ASC
             """
         ),
@@ -321,6 +321,7 @@ def campaign_board(db: Session) -> list[dict]:
             {
                 "id": r["id"],
                 "name": r["name"],
+                "product_id": r["product_id"],
                 "product_name": r["product_name"],
                 "daily_budget": float(r["daily_budget"]),
                 "cost": round(cost, 2),

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -423,6 +424,29 @@ def propose_budget_change(
 def search_ops_knowledge(ctx: ToolContext, query: str) -> dict:
     if not ctx.allow("knowledge.read"):
         return ctx.deny("knowledge.read")
+    from app.services.embeddings import embed_texts, vector_literal
+
+    vectors = embed_texts([query])
+    if vectors:
+        has_emb = ctx.db.execute(
+            text("SELECT 1 FROM knowledge_chunks WHERE embedding IS NOT NULL LIMIT 1")
+        ).first()
+        if has_emb:
+            rows = ctx.db.execute(
+                text(
+                    """
+                    SELECT d.title, c.content
+                    FROM knowledge_chunks c
+                    JOIN knowledge_documents d ON d.id = c.document_id
+                    WHERE c.embedding IS NOT NULL
+                    ORDER BY c.embedding <=> CAST(:q AS vector)
+                    LIMIT 6
+                    """
+                ),
+                {"q": vector_literal(vectors[0])},
+            ).mappings().all()
+            if rows:
+                return {"hits": [dict(r) for r in rows], "mode": "vector"}
     tokens = [t for t in query.replace("？", " ").replace("?", " ").split() if len(t) >= 1]
     like = "%" + "%".join(tokens[:4]) + "%" if tokens else f"%{query}%"
     rows = ctx.db.execute(
@@ -450,7 +474,72 @@ def search_ops_knowledge(ctx: ToolContext, query: str) -> dict:
             ),
             {"q": f"%{tokens[0] if tokens else query}%"},
         ).mappings().all()
-    return {"hits": [dict(r) for r in rows]}
+    return {"hits": [dict(r) for r in rows], "mode": "keyword"}
+
+
+def apply_campaign_budget(db: Session, user: dict, payload: dict) -> dict:
+    perms = user.get("permissions") or set()
+    if "approvals.decide" not in perms and "ads.execute_budget" not in perms:
+        return {"error": "缺少审批执行权限"}
+    camp_id = payload.get("campaign_id")
+    new_budget = payload.get("new_budget")
+    if not camp_id or new_budget is None:
+        return {"error": "审批载荷不完整"}
+    n = db.execute(
+        text("UPDATE campaigns SET daily_budget = :b WHERE id = :id"),
+        {"b": new_budget, "id": camp_id},
+    ).rowcount
+    if not n:
+        return {"error": "计划不存在"}
+    return {"ok": True, "campaign_id": camp_id, "daily_budget": float(new_budget)}
+
+
+_SQL_FORBIDDEN = re.compile(
+    r"\b(insert|update|delete|drop|alter|truncate|create|grant|revoke|copy|execute|call|do)\b"
+)
+_SQL_ALLOWED_TABLES = {
+    "products",
+    "inventory",
+    "orders",
+    "order_items",
+    "reviews",
+    "campaigns",
+    "campaign_daily_stats",
+    "competitors",
+    "competitor_offers",
+    "customers",
+    "tasks",
+    "knowledge_documents",
+    "sops",
+    "quotes",
+    "crm_leads",
+    "traffic_daily",
+    "alert_rules",
+}
+
+
+def run_readonly_sql(ctx: ToolContext, sql: str) -> dict:
+    if not ctx.allow("data.detail"):
+        return ctx.deny("data.detail")
+    if "data.summary_only" in ctx.permissions:
+        return {"error": "管理层禁用任意 SQL，请改用汇总问题。"}
+    raw = (sql or "").strip().rstrip(";")
+    low = raw.lower()
+    if not low.startswith("select"):
+        return {"error": "只允许单条 SELECT"}
+    if ";" in raw:
+        return {"error": "禁止多语句"}
+    if _SQL_FORBIDDEN.search(low) or "pg_" in low or "information_schema" in low or "password" in low:
+        return {"error": "SQL 含有不允许的关键字或系统表"}
+    mentioned = {t for t in _SQL_ALLOWED_TABLES if t in low}
+    if not mentioned:
+        return {"error": "只能查询业务表：" + "、".join(sorted(_SQL_ALLOWED_TABLES))}
+    wrapped = f"SELECT * FROM ({raw}) AS q LIMIT 200"
+    try:
+        rows = ctx.db.execute(text(wrapped)).mappings().all()
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"SQL 执行失败：{exc}"}
+    return {"rows": [_jsonable(dict(r)) for r in rows], "count": len(rows)}
 
 
 def create_task(
@@ -563,6 +652,7 @@ TOOL_REGISTRY: dict[str, dict] = {
     "get_task": {"fn": get_task, "perm": "tasks.read"},
     "list_pending_approvals": {"fn": list_pending_approvals, "perm": "approvals.submit"},
     "get_review_themes": {"fn": get_review_themes, "perm": "reviews.read"},
+    "run_readonly_sql": {"fn": run_readonly_sql, "perm": "data.detail"},
 }
 
 
@@ -583,6 +673,7 @@ LC_SCHEMAS = {
     "get_task": {"task_id": "int?"},
     "list_pending_approvals": {},
     "get_review_themes": {"product_id": "str?", "days": "int"},
+    "run_readonly_sql": {"sql": "str"},
 }
 
 

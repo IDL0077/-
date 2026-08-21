@@ -19,7 +19,7 @@
 | dashboard.view | 看看板 |
 | products.read | 商品与毛利 |
 | orders.read | 订单与 GMV |
-| customers.read | 用户分群 / RFM |
+| customers.read | 用户分群 / RFM；客户开发线索 |
 | inventory.read | 库存 |
 | reviews.read | 评价 |
 | ads.read | 广告指标 |
@@ -36,6 +36,9 @@
 | traces.read_all | 看全部 Trace |
 | data.detail | 允许下钻 SKU / 订单明细 |
 | data.summary_only | 只允许汇总口径 |
+| data.import | 产品库内手工 / CSV 导入 |
+
+主管与管理层可打开「权限与系统」看角色矩阵；仅主管能启停账号或改角色（不能停用自己或最后一名主管）。
 
 ## 矩阵
 
@@ -64,6 +67,7 @@
 | traces.read_all | - | - | - | Y | - |
 | data.detail | Y | Y | Y | Y | - |
 | data.summary_only | - | - | - | - | Y |
+| data.import | - | - | - | Y | - |
 
 ## 行为约定
 

@@ -64,6 +64,7 @@ PERMISSIONS = [
     ("traces.read_all", "读全部 Trace"),
     ("data.detail", "下钻明细"),
     ("data.summary_only", "仅汇总"),
+    ("data.import", "导入业务 CSV"),
 ]
 
 ROLE_PERMS = {
@@ -86,7 +87,7 @@ ROLE_PERMS = {
         "dashboard.view", "products.read", "orders.read", "customers.read", "inventory.read",
         "reviews.read", "ads.read", "ads.read_summary", "ads.propose_budget", "ads.execute_budget",
         "tasks.create", "tasks.read", "approvals.submit", "approvals.decide", "agent.chat",
-        "knowledge.read", "traces.read", "traces.read_all", "data.detail",
+        "knowledge.read", "traces.read", "traces.read_all", "data.detail", "data.import",
     ],
     "executive": [
         "dashboard.view", "products.read", "orders.read", "customers.read", "inventory.read",
@@ -199,13 +200,43 @@ def main() -> None:
         cur.execute(SCHEMA_PATH.read_text(encoding="utf-8"))
         conn.commit()
 
+    for stmt in [
+        """CREATE TABLE IF NOT EXISTS crm_leads (
+            id SERIAL PRIMARY KEY, name TEXT NOT NULL, company TEXT NOT NULL DEFAULT '',
+            contact TEXT NOT NULL DEFAULT '', stage TEXT NOT NULL DEFAULT 'new',
+            potential TEXT NOT NULL DEFAULT 'medium', channel TEXT NOT NULL DEFAULT '',
+            city TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+            owner_id INTEGER REFERENCES staff_users(id),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT now())""",
+        """CREATE TABLE IF NOT EXISTS crm_followups (
+            id SERIAL PRIMARY KEY,
+            lead_id INTEGER NOT NULL REFERENCES crm_leads(id) ON DELETE CASCADE,
+            content TEXT NOT NULL, created_by INTEGER REFERENCES staff_users(id),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now())""",
+        """CREATE TABLE IF NOT EXISTS quotes (
+            id SERIAL PRIMARY KEY, lead_id INTEGER REFERENCES crm_leads(id) ON DELETE SET NULL,
+            product_id TEXT NOT NULL REFERENCES products(id), qty INTEGER NOT NULL DEFAULT 1,
+            unit_price NUMERIC(12,2) NOT NULL, total NUMERIC(12,2) NOT NULL,
+            margin_pct NUMERIC(8,4), status TEXT NOT NULL DEFAULT 'draft', valid_until DATE,
+            terms TEXT NOT NULL DEFAULT '', created_by INTEGER REFERENCES staff_users(id),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now())""",
+        """CREATE TABLE IF NOT EXISTS sops (
+            id SERIAL PRIMARY KEY, title TEXT NOT NULL, stage TEXT NOT NULL DEFAULT 'ops',
+            steps TEXT NOT NULL DEFAULT '', script TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now())""",
+    ]:
+        cur.execute(stmt)
+    conn.commit()
+
     print("Truncating...")
     cur.execute(
         """
         TRUNCATE TABLE
             audit_logs, agent_spans, agent_runs, knowledge_chunks, knowledge_documents,
             approvals, tasks, competitor_offers, competitors, campaign_daily_stats,
-            campaigns, reviews, order_items, orders, inventory, products, customers,
+            campaigns, reviews, order_items, orders, quotes, crm_followups, crm_leads, sops,
+            inventory, products, customers,
             role_permissions, staff_users, permissions, roles, business_calendar
         RESTART IDENTITY CASCADE
         """
@@ -514,6 +545,64 @@ def main() -> None:
             staff_ids["ads_specialist"],
             TODAY + timedelta(days=1),
             staff_ids["ops_manager"],
+        ),
+    )
+
+    print("CRM / SOP / quotes...")
+    sku = cur.execute("SELECT id, price, cost FROM products ORDER BY id LIMIT 1").fetchone()
+    cur.execute(
+        """
+        INSERT INTO crm_leads (name, company, contact, stage, potential, channel, city, note, owner_id)
+        VALUES
+        ('王敏', '华东团购社', '13800001111', 'contacted', 'high', '团购', '上海', '想做节日礼盒渠道', %s),
+        ('陈浩', '校园分销点', '13900002222', 'new', 'medium', '分销', '杭州', '先要样品价', %s),
+        ('刘芳', '社区团长联盟', '13700003333', 'converted', 'high', '社群', '成都', '已下过试单', %s)
+        RETURNING id
+        """,
+        (staff_ids["operator"], staff_ids["operator"], staff_ids["operator"]),
+    )
+    lead_ids = [r[0] for r in cur.fetchall()]
+    if lead_ids:
+        cur.execute(
+            "INSERT INTO crm_followups (lead_id, content, created_by) VALUES (%s, %s, %s)",
+            (lead_ids[0], "已寄样品，下周确认档期。", staff_ids["operator"]),
+        )
+    if sku:
+        price, cost = float(sku[1]), float(sku[2])
+        qty = 50
+        margin = (price - cost) / price if price else 0
+        cur.execute(
+            """
+            INSERT INTO quotes (lead_id, product_id, qty, unit_price, total, margin_pct, status, valid_until, terms, created_by)
+            VALUES (%s, %s, %s, %s, %s, %s, 'draft', %s, %s, %s)
+            """,
+            (
+                lead_ids[0] if lead_ids else None,
+                sku[0],
+                qty,
+                price,
+                price * qty,
+                margin,
+                TODAY + timedelta(days=14),
+                "人民币报价，含税，有效期内可下单。大促价需主管确认。",
+                staff_ids["ops_manager"],
+            ),
+        )
+    cur.execute(
+        """
+        INSERT INTO sops (title, stage, steps, script, notes) VALUES
+        (%s, 'replenish', %s, %s, %s),
+        (%s, 'ads', %s, %s, %s)
+        """,
+        (
+            "可售天数低于 5 天补货",
+            "1. 打开产品库核对库存\n2. 建补货任务给运营专员\n3. 通知投手勿加投",
+            "该 SKU 可售天数已低于 5 天，按投放规范先停加投、走补货任务，不直接改预算。",
+            "对照广告投放规范第 4 条。",
+            "ROAS 低于 2 提交下调",
+            "1. 广告分析确认近窗 ROAS\n2. 投手提交预算下调审批\n3. 主管在审批中心处理",
+            "计划连续低效 ROAS 低于 2.0，建议日预算下调至约 70%，已提交审批，通过后才会改库。",
+            "禁止声称已经改了预算。",
         ),
     )
 

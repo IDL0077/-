@@ -1,30 +1,40 @@
-# Orchestrator、Tool 与审批流
+# Orchestrator、子智能体、Skill 与审批流
 
-V1 用户只面对一个 LangGraph Orchestrator。商品/用户/广告分析都是 Tool，不是独立 Agent。
+用户只面对一个运营助手。底层是 **Supervisor（编排）+ 子智能体当工具**（LangChain 2026 推荐模式），不是 13 个独立进程。
 
 ## 节点
 
 1. `load_context`：写入员工、角色、权限列表
-2. `intent`：只读分析 / 建任务 / 要写数据 / 制度问答（可与 planner 合并）
-3. `agent_loop`：模型绑定当前角色允许的 Tool，循环调用
-4. `tools`：执行 Tool，记 span（name、输入、输出、耗时、SQL）
-5. `synthesize`：结论 + 建议 + 数据依据
+2. Supervisor 按问题委派子智能体（无 LLM 时用关键词路由）
+3. 子智能体只绑定本域 Tool，并加载对应 Skill
+4. Tool 执行记 span；子智能体调用记 `span_type=subagent`
+5. Supervisor 综合：结论 + 建议 + 数据依据
 6. 若存在写操作提案 → `interrupt` 等人审
 7. `execute`：仅审批通过后跑执行 Tool
 8. 结束：落 `agent_runs` / `agent_spans`
 
 ```text
-Start → LoadRoleAndPermissions → AgentLoop ⇄ Tools
-                                      ↓
-                              AnalyzeAndRecommend
-                                      ↓
-                         只读 ──────────────→ End
-                         需写入 → InterruptForApproval
-                                      ↓ 批准
-                                 ExecutionTools → End
-                                      ↓ 驳回
-                                     End
+用户 → Orchestrator（Supervisor）
+          ├─ sales_analyst
+          ├─ product_analyst
+          ├─ ads_analyst
+          ├─ user_analyst
+          ├─ knowledge_ops
+          └─ sql_ops（只读 SELECT 兜底）
+                ↓
+         AnalyzeAndRecommend
+                ↓
+    只读 ──────────────→ End
+    需写入 → InterruptForApproval
 ```
+
+子智能体与 Skill 目录见前端 `/agents`，或 `GET /api/agent/team`。Skill 文件在 `packages/data/skills/*/SKILL.md`。
+
+公开电商 Skill 多为 Amazon / Shopify / Google Ads 绑定，本仓库只吸收其中的通用算法（ABC、安全库存、盈亏平衡 ROAS），改写成内部店铺口径。来源：
+
+- [LangChain subagents-as-tools](https://docs.langchain.com/oss/python/langchain/multi-agent/subagents)
+- [nexscope-ai/eCommerce-Skills](https://github.com/nexscope-ai/eCommerce-Skills)（warehouse-optimization、ecommerce-ppc-strategy-planner）
+- [ecommerce-operations SKILL](https://github.com/coffeehc/xagent-docs/blob/main/skills/ecommerce-operations/SKILL.md)
 
 ## V1 Tool 清单
 
@@ -67,15 +77,15 @@ Start → LoadRoleAndPermissions → AgentLoop ⇄ Tools
 
 | name | 权限 | 作用 |
 | --- | --- | --- |
-| search_ops_knowledge | knowledge.read | RAG / 关键词检索制度 |
+| search_ops_knowledge | knowledge.read | 有 embedding 时用向量检索，否则关键词 |
 | create_task | tasks.create | 建任务 |
 | get_task | tasks.read | 查任务 |
-| submit_approval | approvals.submit | 显式提交（预算提案也可内部调用） |
 | list_pending_approvals | approvals.decide 或 submit | 投手看自己的，主管看全部 pending |
+| run_readonly_sql | data.detail | 受控 SELECT，管理层禁用 |
 
 执行层（禁止模型直接绑定）：
 
-- `apply_campaign_budget`：要求 `ads.execute_budget`，只由审批通过回调调用
+- `apply_campaign_budget`：由审批通过回调调用（主管 `approvals.decide`），模型不能直接改预算
 
 ## Text-to-SQL 兜底（非主路径）
 
@@ -91,7 +101,7 @@ Start → LoadRoleAndPermissions → AgentLoop ⇄ Tools
 
 1. `propose_budget_change` 插入 `approvals(status=pending, action_type=campaign_budget)`。
 2. Graph 对「需要写入」的轮次 `interrupt`，前端展示方案并跳转审批页。
-3. 主管批准 → API `resume` → 执行 `apply_campaign_budget` → `audit_logs`。
+3. 主管在审批中心批准 → 执行 `apply_campaign_budget` → `audit_logs`。
 4. 驳回 → 不改库，写 `decision_note`。
 
-会话状态存 Redis（LangGraph checkpointer），审批单以数据库为准，避免只靠内存 interrupt。
+审批单以数据库为准。LangGraph interrupt 仍是进程内 MemorySaver；重启后未处理的审批继续在审批中心处理。

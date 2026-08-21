@@ -17,12 +17,19 @@ function AdsInner() {
   const search = useSearchParams();
   const campaignId = search.get("campaign");
   const [data, setData] = useState<Ads | null>(null);
+  const [managed, setManaged] = useState<{ id: string; name: string; status: string; product_id: string }[]>([]);
   const [error, setError] = useState("");
+  const canManage = me.permissions.includes("ads.propose_budget");
 
   useEffect(() => {
     api<Ads>("/api/analyze/ads")
       .then(setData)
       .catch((e) => setError(e.message));
+    if (canManage) {
+      api<{ items: { id: string; name: string; status: string; product_id: string }[] }>("/api/campaigns")
+        .then((d) => setManaged(d.items || []))
+        .catch(() => setManaged([]));
+    }
   }, [me.role, tick]);
 
   const camps = data?.campaigns || [];
@@ -38,7 +45,7 @@ function AdsInner() {
     <div className="space-y-5 p-6">
       <PageHeader
         title="广告分析"
-        subtitle="近 5 日计划效率。改预算请在右侧助手提报，主管在审批中心执行。"
+        subtitle="近 5 日计划效率。改预算走审批。投手可暂停/启用计划，或新建计划（新计划暂无日统计）。"
       />
       <div className="grid grid-cols-3 gap-3">
         <div className="rounded-xl border bg-white p-4 shadow-sm">
@@ -74,6 +81,7 @@ function AdsInner() {
                 <th className="px-3 py-2 font-medium">消耗</th>
                 <th className="px-3 py-2 font-medium">GMV</th>
                 <th className="px-3 py-2 font-medium">ROAS</th>
+                {canManage ? <th className="px-3 py-2 font-medium"></th> : null}
               </tr>
             </thead>
             <tbody>
@@ -90,6 +98,22 @@ function AdsInner() {
                   <td className={`px-3 py-2 font-semibold ${c.roas < 2 ? "text-red-600" : "text-emerald-700"}`}>
                     {c.roas.toFixed(2)}
                   </td>
+                  {canManage ? (
+                    <td className="px-3 py-2">
+                      <button
+                        type="button"
+                        className="text-xs text-blue-700"
+                        onClick={async () => {
+                          const row = managed.find((m) => m.id === c.id);
+                          const next = row?.status === "paused" ? "active" : "paused";
+                          await api(`/api/campaigns/${c.id}`, { method: "PATCH", body: JSON.stringify({ status: next }) });
+                          api<{ items: { id: string; name: string; status: string; product_id: string }[] }>("/api/campaigns").then((d) => setManaged(d.items || []));
+                        }}
+                      >
+                        {managed.find((m) => m.id === c.id)?.status === "paused" ? "启用" : "暂停"}
+                      </button>
+                    </td>
+                  ) : null}
                 </tr>
               ))}
             </tbody>
@@ -100,6 +124,9 @@ function AdsInner() {
           当前身份只看投放汇总，不下钻计划行。需要改预算请让投手提报、主管审批。
         </p>
       )}
+      {canManage && managed.length ? (
+        <p className="text-xs text-slate-500">暂停只改计划状态，不改日预算；预算仍须审批。</p>
+      ) : null}
     </div>
   );
 }
