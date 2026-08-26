@@ -6,7 +6,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.security import get_db, require_perm
-from app.services.embeddings import save_chunks
+from app.services.embeddings import save_chunks, search_chunks
 from app.services.ops_tables import chunk_text
 
 router = APIRouter(tags=["knowledge"])
@@ -24,6 +24,11 @@ def _row(r) -> dict:
         if isinstance(v, datetime):
             d[k] = v.isoformat()
     return d
+
+
+@router.get("/api/knowledge/search")
+def search_docs(q: str, user: dict = Depends(require_perm("knowledge.read")), db: Session = Depends(get_db)):
+    return search_chunks(db, q, limit=8)
 
 
 @router.get("/api/knowledge")
@@ -52,7 +57,7 @@ def get_doc(doc_id: int, user: dict = Depends(require_perm("knowledge.read")), d
 
 
 @router.post("/api/knowledge")
-def create_doc(body: DocIn, user: dict = Depends(require_perm("knowledge.read")), db: Session = Depends(get_db)):
+def create_doc(body: DocIn, user: dict = Depends(require_perm("data.import")), db: Session = Depends(get_db)):
     if not body.title.strip() or not body.content.strip():
         raise HTTPException(400, "标题和正文不能空")
     row = db.execute(
@@ -72,7 +77,7 @@ def create_doc(body: DocIn, user: dict = Depends(require_perm("knowledge.read"))
 
 
 @router.patch("/api/knowledge/{doc_id}")
-def update_doc(doc_id: int, body: DocIn, user: dict = Depends(require_perm("knowledge.read")), db: Session = Depends(get_db)):
+def update_doc(doc_id: int, body: DocIn, user: dict = Depends(require_perm("data.import")), db: Session = Depends(get_db)):
     if not body.title.strip() or not body.content.strip():
         raise HTTPException(400, "标题和正文不能空")
     row = db.execute(text("SELECT id FROM knowledge_documents WHERE id = :id"), {"id": doc_id}).first()
@@ -95,7 +100,7 @@ def update_doc(doc_id: int, body: DocIn, user: dict = Depends(require_perm("know
 
 
 @router.delete("/api/knowledge/{doc_id}")
-def delete_doc(doc_id: int, user: dict = Depends(require_perm("knowledge.read")), db: Session = Depends(get_db)):
+def delete_doc(doc_id: int, user: dict = Depends(require_perm("data.import")), db: Session = Depends(get_db)):
     row = db.execute(text("SELECT id FROM knowledge_documents WHERE id = :id"), {"id": doc_id}).first()
     if not row:
         raise HTTPException(404, "文档不存在")

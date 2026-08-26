@@ -45,23 +45,23 @@ def kpi_bundle(db: Session) -> dict:
             """
             SELECT
               (SELECT COALESCE(SUM(payment_amount), 0) FROM orders
-                WHERE status = 'paid' AND created_at::date = CAST(:d AS date)) AS gmv_today,
+                WHERE status IN ('paid', 'shipped', 'completed') AND created_at::date = CAST(:d AS date)) AS gmv_today,
               (SELECT COUNT(*) FROM orders
-                WHERE status = 'paid' AND created_at::date = CAST(:d AS date)) AS orders_today,
+                WHERE status IN ('paid', 'shipped', 'completed') AND created_at::date = CAST(:d AS date)) AS orders_today,
               (SELECT COALESCE(SUM(refund_amount), 0) FROM orders
                 WHERE created_at::date = CAST(:d AS date)) AS refund_today,
               (SELECT COALESCE(SUM(payment_amount), 0) / 7.0 FROM orders
-                WHERE status = 'paid'
+                WHERE status IN ('paid', 'shipped', 'completed')
                   AND created_at::date BETWEEN CAST(:d AS date) - 7 AND CAST(:d AS date) - 1) AS gmv_7d_avg,
               (SELECT COALESCE(SUM(payment_amount), 0) FROM orders
-                WHERE status = 'paid'
+                WHERE status IN ('paid', 'shipped', 'completed')
                   AND created_at::date >= date_trunc('month', CAST(:d AS date))
                   AND created_at::date <= CAST(:d AS date)) AS gmv_mtd,
-              (SELECT COALESCE(SUM(oi.payment_amount - oi.quantity * pr.cost), 0)
+              (SELECT COALESCE(SUM(oi.payment_amount - oi.quantity * pr.cost - COALESCE(oi.refund_amount, 0)), 0)
                 FROM order_items oi
                 JOIN orders o ON o.id = oi.order_id
                 JOIN products pr ON pr.id = oi.product_id
-                WHERE o.status = 'paid'
+                WHERE o.status IN ('paid', 'shipped', 'completed')
                   AND o.created_at::date >= date_trunc('month', CAST(:d AS date))
                   AND o.created_at::date <= CAST(:d AS date)) AS profit_mtd
             """
@@ -120,7 +120,7 @@ def insights(db: Session) -> list[dict]:
     if kpis["gmv_delta_pct"] <= -0.1:
         items.append(
             {
-                "level": "warn",
+                "level": "crit" if kpis["gmv_delta_pct"] <= -0.2 else "warn",
                 "topic": "gmv",
                 "title": f"今日 GMV 较 7 日均下降 {abs(kpis['gmv_delta_pct'])*100:.1f}%",
                 "hint": "可追问：为什么今天 GMV 比 7 日均下降？",
@@ -134,7 +134,7 @@ def insights(db: Session) -> list[dict]:
               SELECT oi.product_id, SUM(oi.quantity)::float / 7 AS avg_qty
               FROM order_items oi
               JOIN orders o ON o.id = oi.order_id
-              WHERE o.status = 'paid'
+              WHERE o.status IN ('paid', 'shipped', 'completed')
                 AND o.created_at::date BETWEEN CAST(:d AS date) - 6 AND CAST(:d AS date)
               GROUP BY oi.product_id
             )
@@ -151,11 +151,12 @@ def insights(db: Session) -> list[dict]:
         {"d": d},
     ).mappings().all()
     for r in low:
+        days = float(r["days"])
         items.append(
             {
-                "level": "warn",
+                "level": "crit" if days <= 2 else "warn",
                 "topic": "inventory",
-                "title": f"{r['name']} 库存约可售 {float(r['days']):.1f} 天",
+                "title": f"{r['name']} 库存约可售 {days:.1f} 天",
                 "hint": f"SKU {r['id']} 建议补货，不宜加大投放。",
             }
         )
@@ -177,11 +178,12 @@ def insights(db: Session) -> list[dict]:
         {"d": d},
     ).mappings().all()
     for r in bad:
+        roas = float(r["roas"])
         items.append(
             {
-                "level": "warn",
+                "level": "crit" if roas < 1.5 else "warn",
                 "topic": "ads",
-                "title": f"计划 {r['id']} 近 5 日 ROAS {float(r['roas']):.2f}",
+                "title": f"计划 {r['id']} 近 5 日 ROAS {roas:.2f}",
                 "hint": "按投放规范应提交预算下调，需主管审批。",
             }
         )
@@ -236,7 +238,7 @@ def inventory_risks(db: Session, limit: int = 8) -> list[dict]:
               SELECT oi.product_id, SUM(oi.quantity)::float / 7 AS avg_qty
               FROM order_items oi
               JOIN orders o ON o.id = oi.order_id
-              WHERE o.status = 'paid'
+              WHERE o.status IN ('paid', 'shipped', 'completed')
                 AND o.created_at::date BETWEEN CAST(:d AS date) - 6 AND CAST(:d AS date)
               GROUP BY oi.product_id
             )
@@ -244,9 +246,8 @@ def inventory_risks(db: Session, limit: int = 8) -> list[dict]:
                    CASE WHEN s.avg_qty > 0 THEN i.stock / s.avg_qty ELSE 999 END AS days
             FROM inventory i
             JOIN products p ON p.id = i.product_id
-            JOIN sales s ON s.product_id = i.product_id
-            WHERE s.avg_qty > 0
-            ORDER BY days ASC
+            LEFT JOIN sales s ON s.product_id = i.product_id
+            ORDER BY CASE WHEN s.avg_qty > 0 THEN i.stock / s.avg_qty ELSE 999 END ASC
             LIMIT :lim
             """
         ),
@@ -270,15 +271,21 @@ def worst_profit(db: Session, limit: int = 8) -> list[dict]:
         text(
             """
             SELECT p.id, p.name, p.category,
-                   SUM(oi.payment_amount) AS gmv,
-                   SUM(oi.payment_amount - oi.quantity * p.cost) AS profit
-            FROM order_items oi
-            JOIN orders o ON o.id = oi.order_id
-            JOIN products p ON p.id = oi.product_id
-            WHERE o.status = 'paid'
-              AND o.created_at::date BETWEEN CAST(:d AS date) - 29 AND CAST(:d AS date)
-            GROUP BY p.id, p.name, p.category
-            ORDER BY profit ASC
+                   COALESCE(s.gmv, 0) AS gmv,
+                   COALESCE(s.profit, 0) AS profit
+            FROM products p
+            LEFT JOIN (
+              SELECT oi.product_id,
+                     SUM(oi.payment_amount) AS gmv,
+                     SUM(oi.payment_amount - oi.quantity * p2.cost - COALESCE(oi.refund_amount, 0)) AS profit
+              FROM order_items oi
+              JOIN orders o ON o.id = oi.order_id
+              JOIN products p2 ON p2.id = oi.product_id
+              WHERE o.status IN ('paid', 'shipped', 'completed')
+                AND o.created_at::date BETWEEN CAST(:d AS date) - 29 AND CAST(:d AS date)
+              GROUP BY oi.product_id
+            ) s ON s.product_id = p.id
+            ORDER BY COALESCE(s.profit, 0) ASC
             LIMIT :lim
             """
         ),
@@ -302,13 +309,14 @@ def campaign_board(db: Session) -> list[dict]:
         text(
             """
             SELECT c.id, c.name, c.daily_budget, c.product_id, p.name AS product_name,
-                   SUM(s.cost) AS cost, SUM(s.gmv) AS gmv
+                   COALESCE(SUM(s.cost), 0) AS cost, COALESCE(SUM(s.gmv), 0) AS gmv
             FROM campaigns c
-            JOIN campaign_daily_stats s ON s.campaign_id = c.id
             JOIN products p ON p.id = c.product_id
-            WHERE s.stat_date BETWEEN CAST(:d AS date) - 4 AND CAST(:d AS date)
+            LEFT JOIN campaign_daily_stats s
+              ON s.campaign_id = c.id
+             AND s.stat_date BETWEEN CAST(:d AS date) - 4 AND CAST(:d AS date)
             GROUP BY c.id, c.name, c.daily_budget, c.product_id, p.name
-            ORDER BY CASE WHEN SUM(s.cost)>0 THEN SUM(s.gmv)/SUM(s.cost) ELSE 0 END ASC
+            ORDER BY CASE WHEN COALESCE(SUM(s.cost),0)>0 THEN SUM(s.gmv)/SUM(s.cost) ELSE 0 END ASC
             """
         ),
         {"d": d},
@@ -341,7 +349,7 @@ def category_gmv(db: Session) -> list[dict]:
             FROM order_items oi
             JOIN orders o ON o.id = oi.order_id
             JOIN products p ON p.id = oi.product_id
-            WHERE o.status = 'paid' AND o.created_at::date = CAST(:d AS date)
+            WHERE o.status IN ('paid', 'shipped', 'completed') AND o.created_at::date = CAST(:d AS date)
             GROUP BY p.category
             ORDER BY gmv DESC
             """
@@ -466,11 +474,11 @@ def daily_trend(db: Session, days: int = 7) -> list[dict]:
             SELECT gs::date AS dt,
                    COALESCE((
                      SELECT SUM(payment_amount) FROM orders
-                     WHERE status = 'paid' AND created_at::date = gs::date
+                     WHERE status IN ('paid', 'shipped', 'completed') AND created_at::date = gs::date
                    ), 0) AS gmv,
                    COALESCE((
                      SELECT COUNT(*) FROM orders
-                     WHERE status = 'paid' AND created_at::date = gs::date
+                     WHERE status IN ('paid', 'shipped', 'completed') AND created_at::date = gs::date
                    ), 0) AS orders
             FROM generate_series(
               CAST(:d AS date) - (:days - 1),
@@ -547,15 +555,18 @@ def product_rank(db: Session, days: int = 30, limit: int = 10) -> list[dict]:
         text(
             """
             SELECT p.id, p.name, p.category,
-                   SUM(oi.quantity) AS qty,
-                   SUM(oi.payment_amount) AS gmv
-            FROM order_items oi
-            JOIN orders o ON o.id = oi.order_id
-            JOIN products p ON p.id = oi.product_id
-            WHERE o.status = 'paid'
-              AND o.created_at::date BETWEEN CAST(:d AS date) - (:days - 1) AND CAST(:d AS date)
-            GROUP BY p.id, p.name, p.category
-            ORDER BY gmv DESC
+                   COALESCE(s.qty, 0) AS qty,
+                   COALESCE(s.gmv, 0) AS gmv
+            FROM products p
+            LEFT JOIN (
+              SELECT oi.product_id, SUM(oi.quantity) AS qty, SUM(oi.payment_amount) AS gmv
+              FROM order_items oi
+              JOIN orders o ON o.id = oi.order_id
+              WHERE o.status IN ('paid', 'shipped', 'completed')
+                AND o.created_at::date BETWEEN CAST(:d AS date) - (:days - 1) AND CAST(:d AS date)
+              GROUP BY oi.product_id
+            ) s ON s.product_id = p.id
+            ORDER BY COALESCE(s.gmv, 0) DESC
             LIMIT :lim
             """
         ),
@@ -614,6 +625,10 @@ def pending_approvals(db: Session, user: dict, limit: int = 5) -> list[dict]:
         item = dict(r)
         if hasattr(item.get("created_at"), "isoformat"):
             item["created_at"] = item["created_at"].isoformat()
+        payload = item.get("payload_json") or {}
+        old_b = float(payload.get("old_budget") or 0)
+        new_b = float(payload.get("new_budget") or 0)
+        item["severity"] = "high" if new_b and old_b and new_b < old_b else "medium"
         out.append(item)
     return out
 

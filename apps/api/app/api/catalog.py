@@ -6,10 +6,23 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.security import get_db, require_perm
+from app.security import get_db, is_summary_only, require_perm
 from app.services.audit import write_audit
 
 router = APIRouter(prefix="/api/catalog", tags=["catalog"])
+
+
+class ProductCreate(BaseModel):
+    id: str
+    name: str
+    category: str = "未分类"
+    brand: str = ""
+    price: float
+    cost: float = 0
+    status: str = "on_sale"
+    stock: int | None = None
+    reserved_stock: int = 0
+    specs: str = ""
 
 
 class ProductPatch(BaseModel):
@@ -21,7 +34,7 @@ class ProductPatch(BaseModel):
     status: str = "on_sale"
     stock: int | None = None
     reserved_stock: int | None = None
-    specs: str = ""
+    specs: str | None = None
 
 
 def _row(r) -> dict:
@@ -34,12 +47,23 @@ def _row(r) -> dict:
     return d
 
 
+def _norm_status(raw: str) -> str:
+    key = (raw or "").strip().lower().replace("-", "_")
+    if key in {"on_sale", "onsale", "active", "listed"}:
+        return "on_sale"
+    if key in {"off_sale", "offsale", "inactive", "unlisted"}:
+        return "off_sale"
+    raise HTTPException(400, "状态须为在售或下架")
+
+
 @router.get("/products")
 def list_products(
     q: str = "",
     user: dict = Depends(require_perm("products.read")),
     db: Session = Depends(get_db),
 ):
+    if is_summary_only(user):
+        return {"items": [], "note": "管理层只看商品汇总，请用看板与商品分析。"}
     like = f"%{q.strip()}%" if q.strip() else None
     rows = db.execute(
         text(
@@ -59,8 +83,57 @@ def list_products(
     return {"items": [_row(r) for r in rows]}
 
 
+@router.post("/new-product")
+@router.post("/products")
+def create_product(body: ProductCreate, user: dict = Depends(require_perm("data.import")), db: Session = Depends(get_db)):
+    pid = body.id.strip()
+    if not pid or not body.name.strip():
+        raise HTTPException(400, "编码和名称不能空")
+    status = _norm_status(body.status)
+    if body.price < 0 or body.cost < 0:
+        raise HTTPException(400, "售价/成本不能为负")
+    exists = db.execute(text("SELECT 1 FROM products WHERE id = :id"), {"id": pid}).first()
+    if exists:
+        raise HTTPException(409, "商品编码已存在")
+    db.execute(
+        text(
+            """
+            INSERT INTO products (id, name, category, brand, price, cost, status, specs)
+            VALUES (:id, :name, :category, :brand, :price, :cost, :status, :specs)
+            """
+        ),
+        {
+            "id": pid,
+            "name": body.name.strip(),
+            "category": body.category.strip() or "未分类",
+            "brand": body.brand.strip(),
+            "price": body.price,
+            "cost": body.cost,
+            "status": status,
+            "specs": body.specs.strip(),
+        },
+    )
+    if body.stock is not None:
+        db.execute(
+            text(
+                """
+                INSERT INTO inventory (product_id, stock, reserved_stock, updated_at)
+                VALUES (:id, :stock, :reserved, now())
+                ON CONFLICT (product_id) DO UPDATE
+                SET stock = EXCLUDED.stock, reserved_stock = EXCLUDED.reserved_stock, updated_at = now()
+                """
+            ),
+            {"id": pid, "stock": body.stock, "reserved": max(0, body.reserved_stock)},
+        )
+    write_audit(db, user["id"], "create_product", "product", {"id": pid})
+    db.commit()
+    return _load(db, pid)
+
+
 @router.get("/products/{product_id}")
 def get_product(product_id: str, user: dict = Depends(require_perm("products.read")), db: Session = Depends(get_db)):
+    if is_summary_only(user):
+        raise HTTPException(403, "管理层不下钻商品成本与库存明细")
     return _load(db, product_id)
 
 
@@ -91,13 +164,13 @@ def update_product(
 ):
     if not body.name.strip():
         raise HTTPException(400, "名称不能空")
-    if body.status not in {"on_sale", "off_sale"}:
-        raise HTTPException(400, "状态须为 on_sale 或 off_sale")
+    status = _norm_status(body.status)
     if body.price < 0 or body.cost < 0:
         raise HTTPException(400, "售价/成本不能为负")
-    exists = db.execute(text("SELECT 1 FROM products WHERE id = :id"), {"id": product_id}).first()
+    exists = db.execute(text("SELECT specs FROM products WHERE id = :id"), {"id": product_id}).mappings().first()
     if not exists:
         raise HTTPException(404, "商品不存在")
+    specs = exists["specs"] if body.specs is None else body.specs.strip()
     db.execute(
         text(
             """
@@ -114,23 +187,35 @@ def update_product(
             "brand": body.brand.strip(),
             "price": body.price,
             "cost": body.cost,
-            "status": body.status,
-            "specs": body.specs.strip(),
+            "status": status,
+            "specs": specs,
         },
     )
     if body.stock is not None:
-        reserved = body.reserved_stock if body.reserved_stock is not None else 0
-        db.execute(
-            text(
-                """
-                INSERT INTO inventory (product_id, stock, reserved_stock, updated_at)
-                VALUES (:id, :stock, :reserved, now())
-                ON CONFLICT (product_id) DO UPDATE
-                SET stock = EXCLUDED.stock, reserved_stock = EXCLUDED.reserved_stock, updated_at = now()
-                """
-            ),
-            {"id": product_id, "stock": body.stock, "reserved": max(0, reserved)},
-        )
+        if body.reserved_stock is not None:
+            db.execute(
+                text(
+                    """
+                    INSERT INTO inventory (product_id, stock, reserved_stock, updated_at)
+                    VALUES (:id, :stock, :reserved, now())
+                    ON CONFLICT (product_id) DO UPDATE
+                    SET stock = EXCLUDED.stock, reserved_stock = EXCLUDED.reserved_stock, updated_at = now()
+                    """
+                ),
+                {"id": product_id, "stock": body.stock, "reserved": max(0, body.reserved_stock)},
+            )
+        else:
+            db.execute(
+                text(
+                    """
+                    INSERT INTO inventory (product_id, stock, reserved_stock, updated_at)
+                    VALUES (:id, :stock, 0, now())
+                    ON CONFLICT (product_id) DO UPDATE
+                    SET stock = EXCLUDED.stock, updated_at = now()
+                    """
+                ),
+                {"id": product_id, "stock": body.stock},
+            )
     write_audit(db, user["id"], "update_product", "product", {"id": product_id})
     db.commit()
     return _load(db, product_id)

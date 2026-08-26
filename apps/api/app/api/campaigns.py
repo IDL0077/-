@@ -14,7 +14,7 @@ router = APIRouter(prefix="/api/campaigns", tags=["campaigns"])
 
 
 class CampaignIn(BaseModel):
-    id: str
+    id: str = ""
     name: str
     product_id: str
     daily_budget: float
@@ -65,9 +65,11 @@ def list_campaigns(user: dict = Depends(require_perm("ads.read_summary")), db: S
 
 @router.post("")
 def create_campaign(body: CampaignIn, user: dict = Depends(require_perm("ads.propose_budget")), db: Session = Depends(get_db)):
-    cid = body.id.strip()
-    if not cid or not body.name.strip():
-        raise HTTPException(400, "计划编码和名称不能空")
+    if "data.summary_only" in user["permissions"]:
+        raise HTTPException(403, "当前身份不能新建广告计划")
+    cid = body.id.strip() or f"C-{int(datetime.now().timestamp())}"
+    if not body.name.strip():
+        raise HTTPException(400, "计划名称不能空")
     if body.status not in {"active", "paused"}:
         raise HTTPException(400, "状态须为 active 或 paused")
     if body.daily_budget <= 0:
@@ -99,6 +101,8 @@ def patch_campaign(
     user: dict = Depends(require_perm("ads.propose_budget")),
     db: Session = Depends(get_db),
 ):
+    if "data.summary_only" in user["permissions"]:
+        raise HTTPException(403, "当前身份不能改广告计划")
     row = db.execute(text("SELECT id, name, status FROM campaigns WHERE id = :id"), {"id": campaign_id}).mappings().first()
     if not row:
         raise HTTPException(404, "计划不存在")

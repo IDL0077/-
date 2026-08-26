@@ -8,6 +8,7 @@ import { pctDelta, money } from "@/lib/format";
 import { ChartCard, Donut, Sparkline, TrendChart } from "@/components/charts";
 import { PageHeader } from "@/components/PageHeader";
 import { WorkbenchDetail, type DetailTarget, type WorkbenchData } from "@/components/WorkbenchDetail";
+import { WorkbenchInbox, type InboxData } from "@/components/WorkbenchInbox";
 
 type Metric = {
   key: string;
@@ -27,6 +28,7 @@ export default function WorkbenchPage() {
   const me = useMe();
   const { tick } = useRefresh();
   const [data, setData] = useState<Workbench | null>(null);
+  const [inbox, setInbox] = useState<InboxData | null>(null);
   const [error, setError] = useState("");
   const [detail, setDetail] = useState<DetailTarget | null>(null);
 
@@ -34,6 +36,9 @@ export default function WorkbenchPage() {
     api<Workbench>("/api/dashboard/workbench")
       .then(setData)
       .catch((e) => setError(e.message));
+    api<InboxData>("/api/dashboard/rail")
+      .then((d) => setInbox({ alerts: d.alerts || [], tasks: d.tasks || [], approvals: d.approvals || [] }))
+      .catch(() => setInbox({ alerts: [], tasks: [], approvals: [] }));
   }, [me.role, tick]);
 
   useEffect(() => {
@@ -50,6 +55,8 @@ export default function WorkbenchPage() {
   return (
     <div className="space-y-5 p-6">
       <PageHeader title={data.title} subtitle={`${data.subtitle} · 业务日 ${data.business_date} · 点卡片看该指标自己的明细`} />
+
+      <WorkbenchInbox data={inbox} />
 
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-3 2xl:grid-cols-6">
         {data.metrics.map((m) => {
@@ -78,7 +85,7 @@ export default function WorkbenchPage() {
         })}
       </div>
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-5">
+      <div className="grid grid-cols-1 items-stretch gap-4 xl:grid-cols-5">
         <div className="xl:col-span-3">
           <ChartCard
             title="近 7 日销售趋势"
@@ -94,22 +101,26 @@ export default function WorkbenchPage() {
               </div>
             }
           >
-            <TrendChart rows={data.trend} />
+            <div className="h-full w-full">
+              <TrendChart rows={data.trend} fillHeight />
+            </div>
           </ChartCard>
         </div>
         <div className="xl:col-span-2">
           <ChartCard title="今日类目构成" onOpen={() => setDetail({ type: "category" })}>
-            <Donut
-              items={data.categories.map((c) => ({ label: c.category, value: c.gmv }))}
-              onItemClick={(label) => setDetail({ type: "category", label })}
-            />
+            <div className="flex h-full w-full items-center">
+              <Donut
+                items={data.categories.map((c) => ({ label: c.category, value: c.gmv }))}
+                onItemClick={(label) => setDetail({ type: "category", label })}
+              />
+            </div>
           </ChartCard>
         </div>
       </div>
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         {data.product_rank.length ? (
-          <section className="overflow-hidden rounded-xl border bg-white shadow-sm">
+          <section className="rounded-xl border bg-white shadow-sm">
             <div className="flex items-center justify-between border-b px-4 py-3">
               <h2 className="text-sm font-semibold">商品销售排行</h2>
               <button type="button" className="text-[11px] font-medium text-blue-600" onClick={() => setDetail({ type: "product" })}>
@@ -126,7 +137,7 @@ export default function WorkbenchPage() {
                 </tr>
               </thead>
               <tbody>
-                {data.product_rank.map((r) => (
+                {data.product_rank.slice(0, 5).map((r) => (
                   <tr
                     key={r.id}
                     className="cursor-pointer border-t hover:bg-blue-50/60"
@@ -147,7 +158,7 @@ export default function WorkbenchPage() {
         ) : null}
 
         {data.campaigns.length ? (
-          <section className="overflow-hidden rounded-xl border bg-white shadow-sm">
+          <section className="rounded-xl border bg-white shadow-sm">
             <div className="flex items-center justify-between border-b px-4 py-3">
               <h2 className="text-sm font-semibold">广告计划（近 5 日）</h2>
               <button type="button" className="text-[11px] font-medium text-blue-600" onClick={() => setDetail({ type: "campaign" })}>
@@ -164,7 +175,7 @@ export default function WorkbenchPage() {
                 </tr>
               </thead>
               <tbody>
-                {data.campaigns.map((c) => (
+                {data.campaigns.slice(0, 5).map((c) => (
                   <tr
                     key={c.id}
                     className="cursor-pointer border-t hover:bg-blue-50/60"
@@ -188,7 +199,7 @@ export default function WorkbenchPage() {
       </div>
 
       {data.inventory.length ? (
-        <section className="overflow-hidden rounded-xl border bg-white shadow-sm">
+        <section className="rounded-xl border bg-white shadow-sm">
           <div className="flex items-center justify-between border-b px-4 py-3">
             <h2 className="text-sm font-semibold">库存可售天数</h2>
             <button type="button" className="text-[11px] font-medium text-blue-600" onClick={() => setDetail({ type: "inventory" })}>
@@ -205,7 +216,7 @@ export default function WorkbenchPage() {
               </tr>
             </thead>
             <tbody>
-              {data.inventory.map((r) => (
+              {data.inventory.slice(0, 5).map((r) => (
                 <tr
                   key={r.id}
                   className="cursor-pointer border-t hover:bg-blue-50/60"

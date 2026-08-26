@@ -55,11 +55,11 @@ def traffic_board(db: Session, days: int = 30) -> dict:
                    ), 0) AS ad_gmv,
                    COALESCE((
                      SELECT COUNT(*) FROM orders
-                     WHERE status = 'paid' AND created_at::date = gs::date
+                     WHERE status IN ('paid', 'shipped', 'completed') AND created_at::date = gs::date
                    ), 0) AS store_orders,
                    COALESCE((
                      SELECT SUM(payment_amount) FROM orders
-                     WHERE status = 'paid' AND created_at::date = gs::date
+                     WHERE status IN ('paid', 'shipped', 'completed') AND created_at::date = gs::date
                    ), 0) AS store_gmv
             FROM generate_series(
               CAST(:d AS date) - (:days - 1),
@@ -278,7 +278,7 @@ def competitor_board(db: Session) -> dict:
     rows = db.execute(
         text(
             """
-            SELECT o.id, o.product_id, p.name AS product_name, p.category, p.price AS our_price,
+            SELECT o.id, o.product_id, p.name AS product_name, p.brand, p.category, p.price AS our_price,
                    c.name AS competitor, o.offer_name, o.price AS rival_price,
                    o.rating AS rival_rating, o.selling_point, o.updated_at
             FROM competitor_offers o
@@ -320,6 +320,7 @@ def competitor_board(db: Session) -> dict:
                 "id": r["id"],
                 "product_id": r["product_id"],
                 "product_name": r["product_name"],
+                "brand": r["brand"] or "",
                 "category": r["category"],
                 "our_price": round(our, 2),
                 "our_rating": our_rating,

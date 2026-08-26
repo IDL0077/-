@@ -12,6 +12,8 @@ type Run = {
   latency_ms: number;
   created_at: string;
   user_name: string;
+  langsmith_url?: string | null;
+  trace_backend?: string | null;
 };
 
 type Span = {
@@ -53,6 +55,7 @@ function TraceInner() {
               <div className="font-medium">{r.query}</div>
               <div className="text-xs text-slate-400">
                 {r.user_name} · {r.status} · {r.latency_ms}ms
+                {r.langsmith_url ? " · LangSmith" : ""}
               </div>
             </button>
           ))}
@@ -63,6 +66,11 @@ function TraceInner() {
         {detail ? (
           <>
             <div className="text-sm text-slate-500">{detail.run.query}</div>
+            {detail.run.langsmith_url ? (
+              <a className="mt-2 inline-block text-xs text-blue-700" href={detail.run.langsmith_url} target="_blank" rel="noreferrer">
+                在 LangSmith 打开
+              </a>
+            ) : null}
             <p className="mt-3 whitespace-pre-wrap text-sm">{detail.run.answer}</p>
             <ol className="mt-4 space-y-3 border-l-2 border-slate-200 pl-4">
               {detail.spans.map((s, i) => (

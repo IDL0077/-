@@ -18,7 +18,12 @@ def hash_password(raw: str) -> str:
 
 
 def verify_password(raw: str, hashed: str) -> bool:
-    return bcrypt.checkpw(raw.encode(), hashed.encode())
+    if not hashed:
+        return False
+    try:
+        return bcrypt.checkpw(raw.encode(), hashed.encode())
+    except ValueError:
+        return False
 
 
 def create_token(user_id: int, email: str) -> str:
@@ -88,3 +93,12 @@ def require_perm(code: str):
         return user
 
     return _inner
+
+
+def is_summary_only(user: dict) -> bool:
+    return "data.summary_only" in user.get("permissions", ())
+
+
+def forbid_summary(user: dict, action: str = "改写业务数据") -> None:
+    if is_summary_only(user):
+        raise HTTPException(status_code=403, detail=f"当前身份只能看汇总，不能{action}")

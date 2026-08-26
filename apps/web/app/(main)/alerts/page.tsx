@@ -6,7 +6,7 @@ import { useMe } from "@/lib/role";
 import { PageHeader } from "@/components/PageHeader";
 
 type Rule = { id: number; name: string; metric: string; op: string; threshold: number; enabled: boolean };
-type Fired = { rule_id: number; name: string; detail: string };
+type Fired = { rule_id: number; name: string; detail: string; level?: string };
 type Data = { items: Rule[]; fired: Fired[] };
 
 const METRICS = [
@@ -54,16 +54,25 @@ export default function AlertsPage() {
     load();
   }
 
+  async function remove(r: Rule) {
+    if (!window.confirm(`删除规则「${r.name}」？`)) return;
+    await api(`/api/alerts/${r.id}`, { method: "DELETE" });
+    load();
+  }
+
   return (
     <div className="space-y-5 p-6">
       <PageHeader title="预警规则" subtitle="规则命中会出现在工作台洞察。默认三条：GMV 下跌、可售天数、低 ROAS。" />
       {error ? <p className="text-sm text-red-600">{error}</p> : null}
       {data?.fired.length ? (
-        <section className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm">
+        <section className="rounded-xl border p-4 text-sm">
           <h2 className="font-semibold">当前命中</h2>
           <ul className="mt-2 space-y-1">
             {data.fired.map((f) => (
-              <li key={f.rule_id}>
+              <li key={f.rule_id} className={f.level === "crit" ? "text-red-700" : "text-amber-800"}>
+                <span className={`mr-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${f.level === "crit" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-800"}`}>
+                  {f.level === "crit" ? "紧急" : "警告"}
+                </span>
                 {f.name}：{f.detail}
               </li>
             ))}
@@ -102,6 +111,7 @@ export default function AlertsPage() {
               <th className="px-3 py-2 font-medium">指标</th>
               <th className="px-3 py-2 font-medium">阈值</th>
               <th className="px-3 py-2 font-medium">状态</th>
+              <th className="px-3 py-2 font-medium"></th>
             </tr>
           </thead>
           <tbody>
@@ -122,6 +132,13 @@ export default function AlertsPage() {
                   ) : (
                     "停用"
                   )}
+                </td>
+                <td className="px-3 py-2 text-right">
+                  {canEdit ? (
+                    <button type="button" className="text-xs text-red-700" onClick={() => remove(r)}>
+                      删除
+                    </button>
+                  ) : null}
                 </td>
               </tr>
             ))}

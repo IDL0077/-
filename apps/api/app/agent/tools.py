@@ -34,6 +34,7 @@ class ToolContext:
     run_id: str
     pending_approval_id: int | None = None
     spans: list[dict] = field(default_factory=list)
+    langsmith_url: str | None = None
 
     @property
     def permissions(self) -> set[str]:
@@ -89,11 +90,11 @@ def get_product_sales(ctx: ToolContext, days: int = 30, product_id: str | None =
             FROM order_items oi
             JOIN orders o ON o.id = oi.order_id
             JOIN products p ON p.id = oi.product_id
-            WHERE o.status = 'paid'
+            WHERE o.status IN ('paid', 'shipped', 'completed')
               AND o.created_at::date BETWEEN CAST(:d AS date) - (:days - 1) AND CAST(:d AS date)
               AND (CAST(:pid AS TEXT) IS NULL OR p.id = :pid)
             GROUP BY p.id, p.name, p.category
-            ORDER BY gmv ASC
+            ORDER BY gmv DESC
             LIMIT :lim
             """
         ),
@@ -113,11 +114,11 @@ def get_product_profit(ctx: ToolContext, days: int = 30, limit: int = 10) -> dic
             SELECT p.id, p.name, p.category, p.price, p.cost,
                    SUM(oi.quantity) AS qty,
                    SUM(oi.payment_amount) AS gmv,
-                   SUM(oi.payment_amount - oi.quantity * p.cost) AS profit
+                   SUM(oi.payment_amount - oi.quantity * p.cost - COALESCE(oi.refund_amount, 0)) AS profit
             FROM order_items oi
             JOIN orders o ON o.id = oi.order_id
             JOIN products p ON p.id = oi.product_id
-            WHERE o.status = 'paid'
+            WHERE o.status IN ('paid', 'shipped', 'completed')
               AND o.created_at::date BETWEEN CAST(:d AS date) - (:days - 1) AND CAST(:d AS date)
             GROUP BY p.id, p.name, p.category, p.price, p.cost
             ORDER BY profit ASC
@@ -140,7 +141,7 @@ def get_inventory(ctx: ToolContext, product_id: str | None = None, low_days: int
               SELECT oi.product_id, SUM(oi.quantity)::float / 7 AS avg_qty
               FROM order_items oi
               JOIN orders o ON o.id = oi.order_id
-              WHERE o.status = 'paid'
+              WHERE o.status IN ('paid', 'shipped', 'completed')
                 AND o.created_at::date BETWEEN CAST(:d AS date) - 6 AND CAST(:d AS date)
               GROUP BY oi.product_id
             )
@@ -172,11 +173,11 @@ def query_gmv(ctx: ToolContext, days: int = 1) -> dict:
             """
             SELECT
               (SELECT COALESCE(SUM(payment_amount),0) FROM orders
-                WHERE status='paid' AND created_at::date BETWEEN CAST(:d AS date) - (:days - 1) AND CAST(:d AS date)) AS gmv,
+                WHERE status IN ('paid', 'shipped', 'completed') AND created_at::date BETWEEN CAST(:d AS date) - (:days - 1) AND CAST(:d AS date)) AS gmv,
               (SELECT COUNT(*) FROM orders
-                WHERE status='paid' AND created_at::date BETWEEN CAST(:d AS date) - (:days - 1) AND CAST(:d AS date)) AS orders,
+                WHERE status IN ('paid', 'shipped', 'completed') AND created_at::date BETWEEN CAST(:d AS date) - (:days - 1) AND CAST(:d AS date)) AS orders,
               (SELECT COALESCE(SUM(payment_amount),0)/7.0 FROM orders
-                WHERE status='paid' AND created_at::date BETWEEN CAST(:d AS date) - 7 AND CAST(:d AS date) - 1) AS gmv_7d_avg
+                WHERE status IN ('paid', 'shipped', 'completed') AND created_at::date BETWEEN CAST(:d AS date) - 7 AND CAST(:d AS date) - 1) AS gmv_7d_avg
             """
         ),
         {"d": d, "days": days},
@@ -194,7 +195,7 @@ def query_gmv(ctx: ToolContext, days: int = 1) -> dict:
                     FROM order_items oi
                     JOIN orders o ON o.id = oi.order_id
                     JOIN products p ON p.id = oi.product_id
-                    WHERE o.status = 'paid' AND o.created_at::date = CAST(:d AS date)
+                    WHERE o.status IN ('paid', 'shipped', 'completed') AND o.created_at::date = CAST(:d AS date)
                     GROUP BY p.category
                     ORDER BY gmv DESC
                     """
@@ -238,7 +239,7 @@ def query_refund(ctx: ToolContext, days: int = 7) -> dict:
     row = ctx.db.execute(
         text(
             """
-            SELECT COALESCE(SUM(payment_amount) FILTER (WHERE status='paid'),0) AS gmv,
+            SELECT COALESCE(SUM(payment_amount) FILTER (WHERE status IN ('paid', 'shipped', 'completed')),0) AS gmv,
                    COALESCE(SUM(refund_amount),0) AS refund
             FROM orders
             WHERE created_at::date BETWEEN CAST(:d AS date) - (:days - 1) AND CAST(:d AS date)
@@ -261,13 +262,15 @@ def get_user_segments(ctx: ToolContext) -> dict:
             WITH last_pay AS (
               SELECT customer_id, MAX(created_at::date) AS last_d, COUNT(*) AS freq,
                      SUM(payment_amount) AS monetary
-              FROM orders WHERE status = 'paid'
+              FROM orders
+              WHERE status IN ('paid', 'shipped', 'completed')
+                AND created_at::date BETWEEN CAST(:d AS date) - 89 AND CAST(:d AS date)
               GROUP BY customer_id
             )
             SELECT
               COUNT(*) FILTER (WHERE c.register_date >= CAST(:d AS date) - 13) AS new_users,
               COUNT(*) FILTER (WHERE lp.last_d >= CAST(:d AS date) - 14 AND lp.freq >= 4 AND lp.monetary >= 800) AS high_value,
-              COUNT(*) FILTER (WHERE lp.last_d >= CAST(:d AS date) - 30) AS active,
+              COUNT(*) FILTER (WHERE lp.last_d >= CAST(:d AS date) - 30 AND lp.freq >= 2) AS active,
               COUNT(*) FILTER (WHERE lp.last_d BETWEEN CAST(:d AS date) - 60 AND CAST(:d AS date) - 31) AS silent,
               COUNT(*) FILTER (WHERE lp.last_d < CAST(:d AS date) - 60 OR lp.last_d IS NULL) AS churned
             FROM customers c
@@ -291,7 +294,7 @@ def get_user_rfm(ctx: ToolContext) -> dict:
                      CAST(:d AS date) - MAX(created_at::date) AS recency,
                      COUNT(*) AS frequency,
                      SUM(payment_amount) AS monetary
-              FROM orders WHERE status = 'paid'
+              FROM orders WHERE status IN ('paid', 'shipped', 'completed')
                 AND created_at::date BETWEEN CAST(:d AS date) - 89 AND CAST(:d AS date)
               GROUP BY customer_id
             )
@@ -424,57 +427,9 @@ def propose_budget_change(
 def search_ops_knowledge(ctx: ToolContext, query: str) -> dict:
     if not ctx.allow("knowledge.read"):
         return ctx.deny("knowledge.read")
-    from app.services.embeddings import embed_texts, vector_literal
+    from app.services.embeddings import search_chunks
 
-    vectors = embed_texts([query])
-    if vectors:
-        has_emb = ctx.db.execute(
-            text("SELECT 1 FROM knowledge_chunks WHERE embedding IS NOT NULL LIMIT 1")
-        ).first()
-        if has_emb:
-            rows = ctx.db.execute(
-                text(
-                    """
-                    SELECT d.title, c.content
-                    FROM knowledge_chunks c
-                    JOIN knowledge_documents d ON d.id = c.document_id
-                    WHERE c.embedding IS NOT NULL
-                    ORDER BY c.embedding <=> CAST(:q AS vector)
-                    LIMIT 6
-                    """
-                ),
-                {"q": vector_literal(vectors[0])},
-            ).mappings().all()
-            if rows:
-                return {"hits": [dict(r) for r in rows], "mode": "vector"}
-    tokens = [t for t in query.replace("？", " ").replace("?", " ").split() if len(t) >= 1]
-    like = "%" + "%".join(tokens[:4]) + "%" if tokens else f"%{query}%"
-    rows = ctx.db.execute(
-        text(
-            """
-            SELECT d.title, c.content
-            FROM knowledge_chunks c
-            JOIN knowledge_documents d ON d.id = c.document_id
-            WHERE c.content ILIKE :q OR d.title ILIKE :q
-            LIMIT 6
-            """
-        ),
-        {"q": like if "%" in like else f"%{query}%"},
-    ).mappings().all()
-    if not rows:
-        rows = ctx.db.execute(
-            text(
-                """
-                SELECT d.title, c.content
-                FROM knowledge_chunks c
-                JOIN knowledge_documents d ON d.id = c.document_id
-                WHERE c.content ILIKE :q
-                LIMIT 6
-                """
-            ),
-            {"q": f"%{tokens[0] if tokens else query}%"},
-        ).mappings().all()
-    return {"hits": [dict(r) for r in rows], "mode": "keyword"}
+    return search_chunks(ctx.db, query)
 
 
 def apply_campaign_budget(db: Session, user: dict, payload: dict) -> dict:
@@ -495,7 +450,7 @@ def apply_campaign_budget(db: Session, user: dict, payload: dict) -> dict:
 
 
 _SQL_FORBIDDEN = re.compile(
-    r"\b(insert|update|delete|drop|alter|truncate|create|grant|revoke|copy|execute|call|do)\b"
+    r"\b(insert|update|delete|drop|alter|truncate|create|grant|revoke|copy|execute|call|do|into)\b"
 )
 _SQL_ALLOWED_TABLES = {
     "products",
@@ -518,6 +473,27 @@ _SQL_ALLOWED_TABLES = {
 }
 
 
+_TABLE_RE = re.compile(r"\b(?:from|join)\s+([a-zA-Z_][a-zA-Z0-9_]*)", re.I)
+
+
+def _sql_tables(sql: str) -> set[str]:
+    found: set[str] = set()
+    for m in _TABLE_RE.finditer(sql):
+        found.add(m.group(1).lower())
+    head = re.search(
+        r"\bfrom\s+(.+?)(?=\bwhere\b|\bgroup\b|\border\b|\blimit\b|\bjoin\b|$)",
+        sql,
+        re.I | re.S,
+    )
+    if head:
+        for part in head.group(1).split(","):
+            tok = part.strip().split()[0] if part.strip() else ""
+            tok = re.sub(r"[^a-zA-Z0-9_]", "", tok)
+            if tok:
+                found.add(tok.lower())
+    return found
+
+
 def run_readonly_sql(ctx: ToolContext, sql: str) -> dict:
     if not ctx.allow("data.detail"):
         return ctx.deny("data.detail")
@@ -531,9 +507,12 @@ def run_readonly_sql(ctx: ToolContext, sql: str) -> dict:
         return {"error": "禁止多语句"}
     if _SQL_FORBIDDEN.search(low) or "pg_" in low or "information_schema" in low or "password" in low:
         return {"error": "SQL 含有不允许的关键字或系统表"}
-    mentioned = {t for t in _SQL_ALLOWED_TABLES if t in low}
-    if not mentioned:
+    used = _sql_tables(low)
+    if not used:
         return {"error": "只能查询业务表：" + "、".join(sorted(_SQL_ALLOWED_TABLES))}
+    extra = used - _SQL_ALLOWED_TABLES
+    if extra:
+        return {"error": "禁止访问表：" + "、".join(sorted(extra))}
     wrapped = f"SELECT * FROM ({raw}) AS q LIMIT 200"
     try:
         rows = ctx.db.execute(text(wrapped)).mappings().all()
@@ -688,6 +667,11 @@ def persist_run(ctx: ToolContext, query: str, answer: str, status: str, latency_
         ),
         {"id": ctx.run_id, "uid": ctx.user["id"], "q": query, "st": status, "a": answer, "ms": latency_ms},
     )
+    if ctx.langsmith_url:
+        ctx.db.execute(
+            text("UPDATE agent_runs SET langsmith_url = :u, trace_backend = 'langsmith' WHERE id = :id"),
+            {"u": ctx.langsmith_url, "id": ctx.run_id},
+        )
     for sp in ctx.spans:
         ctx.db.execute(
             text(

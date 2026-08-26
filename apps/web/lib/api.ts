@@ -14,18 +14,29 @@ export function token(): string | null {
   return localStorage.getItem("token");
 }
 
-export async function api<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
+function timeoutFor(path: string, method?: string) {
+  const m = (method || "GET").toUpperCase();
+  if (path.includes("/api/agent/chat")) return 120000;
+  if (path.includes("/api/knowledge") && m !== "GET") return 60000;
+  return 12000;
+}
+
+export async function api<T = any>(path: string, opts: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
+  const { timeoutMs, ...rest } = opts;
   const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(opts.headers as Record<string, string>),
+    ...(rest.headers as Record<string, string>),
   };
+  if (rest.body != null && !headers["Content-Type"] && !headers["content-type"]) {
+    headers["Content-Type"] = "application/json";
+  }
   const t = token();
   if (t) headers.Authorization = `Bearer ${t}`;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 12000);
+  const ms = timeoutMs ?? timeoutFor(path, rest.method);
+  const timer = setTimeout(() => ctrl.abort(), ms);
   let res: Response;
   try {
-    res = await fetch(`${API}${path}`, { ...opts, headers, signal: ctrl.signal });
+    res = await fetch(`${API}${path}`, { ...rest, headers, signal: ctrl.signal });
   } catch (e) {
     clearTimeout(timer);
     if (e instanceof DOMException && e.name === "AbortError") {
@@ -35,25 +46,6 @@ export async function api<T = any>(path: string, opts: RequestInit = {}): Promis
   } finally {
     clearTimeout(timer);
   }
-  const data = await res.json().catch(() => ({}));
-  if (res.status === 401) {
-    localStorage.removeItem("token");
-    if (typeof window !== "undefined") window.location.href = "/login";
-    throw new Error("未登录");
-  }
-  if (!res.ok) {
-    const detail = (data as { detail?: string | { message?: string } }).detail;
-    const msg = typeof detail === "string" ? detail : detail?.message;
-    throw new Error(msg || "请求失败");
-  }
-  return data as T;
-}
-
-export async function apiUpload<T = any>(path: string, form: FormData): Promise<T> {
-  const headers: Record<string, string> = {};
-  const t = token();
-  if (t) headers.Authorization = `Bearer ${t}`;
-  const res = await fetch(`${API}${path}`, { method: "POST", headers, body: form });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) {
     localStorage.removeItem("token");

@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.security import get_db, require_perm
+from app.security import forbid_summary, get_db, is_summary_only, require_perm
 from app.services.audit import write_audit
 
 router = APIRouter(prefix="/api/crm", tags=["crm"])
@@ -40,6 +40,8 @@ def _row(r) -> dict:
 
 @router.get("/calendar")
 def follow_calendar(user: dict = Depends(require_perm("customers.read")), db: Session = Depends(get_db)):
+    if is_summary_only(user):
+        return {"items": [], "note": "管理层不下钻客户线索。"}
     rows = db.execute(
         text(
             """
@@ -56,6 +58,8 @@ def follow_calendar(user: dict = Depends(require_perm("customers.read")), db: Se
 
 @router.get("/leads")
 def list_leads(stage: str | None = None, user: dict = Depends(require_perm("customers.read")), db: Session = Depends(get_db)):
+    if is_summary_only(user):
+        return {"items": [], "note": "管理层不下钻客户线索。"}
     if stage and stage != "all":
         rows = db.execute(
             text(
@@ -83,6 +87,7 @@ def list_leads(stage: str | None = None, user: dict = Depends(require_perm("cust
 
 @router.post("/leads")
 def create_lead(body: LeadIn, user: dict = Depends(require_perm("customers.read")), db: Session = Depends(get_db)):
+    forbid_summary(user, "改客户线索")
     if body.stage not in {"new", "contacted", "converted", "invalid"}:
         raise HTTPException(400, "阶段无效")
     row = db.execute(
@@ -102,6 +107,7 @@ def create_lead(body: LeadIn, user: dict = Depends(require_perm("customers.read"
 
 @router.patch("/leads/{lead_id}")
 def update_lead(lead_id: int, body: LeadIn, user: dict = Depends(require_perm("customers.read")), db: Session = Depends(get_db)):
+    forbid_summary(user, "改客户线索")
     if body.stage not in {"new", "contacted", "converted", "invalid"}:
         raise HTTPException(400, "阶段无效")
     row = db.execute(text("SELECT id FROM crm_leads WHERE id = :id"), {"id": lead_id}).first()
@@ -125,6 +131,7 @@ def update_lead(lead_id: int, body: LeadIn, user: dict = Depends(require_perm("c
 
 @router.delete("/leads/{lead_id}")
 def delete_lead(lead_id: int, user: dict = Depends(require_perm("customers.read")), db: Session = Depends(get_db)):
+    forbid_summary(user, "删除客户线索")
     row = db.execute(text("SELECT id FROM crm_leads WHERE id = :id"), {"id": lead_id}).first()
     if not row:
         raise HTTPException(404, "线索不存在")
@@ -137,6 +144,8 @@ def delete_lead(lead_id: int, user: dict = Depends(require_perm("customers.read"
 
 @router.get("/leads/{lead_id}/followups")
 def list_followups(lead_id: int, user: dict = Depends(require_perm("customers.read")), db: Session = Depends(get_db)):
+    if is_summary_only(user):
+        return {"items": [], "note": "管理层不下钻客户线索。"}
     rows = db.execute(
         text(
             """
@@ -152,6 +161,7 @@ def list_followups(lead_id: int, user: dict = Depends(require_perm("customers.re
 
 @router.post("/leads/{lead_id}/followups")
 def add_followup(lead_id: int, body: FollowIn, user: dict = Depends(require_perm("customers.read")), db: Session = Depends(get_db)):
+    forbid_summary(user, "写跟进")
     if not body.content.strip():
         raise HTTPException(400, "跟进内容不能空")
     db.execute(

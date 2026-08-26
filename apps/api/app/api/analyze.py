@@ -28,10 +28,11 @@ def sales(user: dict = Depends(require_perm("orders.read")), db: Session = Depen
 
 @router.get("/products")
 def products(user: dict = Depends(require_perm("products.read")), db: Session = Depends(get_db)):
+    summary = "data.summary_only" in user["permissions"]
     return {
-        "rank": product_rank(db, 30, 15),
-        "profit": worst_profit(db, 15) if "data.summary_only" not in user["permissions"] else [],
-        "inventory": inventory_risks(db, 15) if "inventory.read" in user["permissions"] else [],
+        "rank": [] if summary else product_rank(db, 30, 500),
+        "profit": [] if summary else worst_profit(db, 500),
+        "inventory": [] if summary or "inventory.read" not in user["permissions"] else inventory_risks(db, 500),
     }
 
 

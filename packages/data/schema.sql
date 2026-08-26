@@ -187,15 +187,17 @@ CREATE TABLE knowledge_chunks (
 );
 
 CREATE TABLE agent_runs (
-    id          TEXT PRIMARY KEY,
-    user_id     INTEGER NOT NULL REFERENCES staff_users(id),
-    query       TEXT NOT NULL,
-    status      TEXT NOT NULL,
-    answer      TEXT,
-    token_in    INTEGER DEFAULT 0,
-    token_out   INTEGER DEFAULT 0,
-    latency_ms  INTEGER DEFAULT 0,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    id              TEXT PRIMARY KEY,
+    user_id         INTEGER NOT NULL REFERENCES staff_users(id),
+    query           TEXT NOT NULL,
+    status          TEXT NOT NULL,
+    answer          TEXT,
+    token_in        INTEGER DEFAULT 0,
+    token_out       INTEGER DEFAULT 0,
+    latency_ms      INTEGER DEFAULT 0,
+    langsmith_url   TEXT,
+    trace_backend   TEXT NOT NULL DEFAULT 'local',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE agent_spans (
@@ -292,5 +294,30 @@ CREATE TABLE IF NOT EXISTS alert_rules (
     op              TEXT NOT NULL DEFAULT 'lt',
     threshold       NUMERIC(12, 4) NOT NULL,
     enabled         BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS platform_connections (
+    id                  SERIAL PRIMARY KEY,
+    platform            TEXT NOT NULL UNIQUE,
+    shop_name           TEXT NOT NULL DEFAULT '',
+    status              TEXT NOT NULL DEFAULT 'disconnected',
+    app_key             TEXT NOT NULL DEFAULT '',
+    credentials_json    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    authorize_state     TEXT,
+    last_sync_at        TIMESTAMPTZ,
+    last_error          TEXT NOT NULL DEFAULT '',
+    created_by          INTEGER REFERENCES staff_users(id),
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS platform_sync_logs (
+    id              SERIAL PRIMARY KEY,
+    platform        TEXT NOT NULL,
+    connection_id   INTEGER REFERENCES platform_connections(id) ON DELETE SET NULL,
+    status          TEXT NOT NULL,
+    message         TEXT NOT NULL DEFAULT '',
+    stats_json      JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );

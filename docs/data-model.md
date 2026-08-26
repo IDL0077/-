@@ -37,14 +37,16 @@
 - `agent_spans(id, run_id, name, span_type, input_json, output_json, duration_ms, created_at)`
 - `audit_logs(id, user_id, action, resource, detail_json, created_at)`
 
-`orders.status`：`paid` | `cancelled` | `refunded`。GMV 只计 `paid` 的 `payment_amount`（部分退记在 `refund_amount`，不从 GMV 剔除，退款率单独算）。
+`orders.status`：`paid` | `shipped` | `completed` | `cancelled` | `refunded`。GMV 计已支付及后续履约状态（`paid` / `shipped` / `completed`）的 `payment_amount`（部分退记在 `refund_amount`，不从 GMV 剔除，退款率单独算）。取消或退款会把占用库存加回。
+
+CSV / 手工导入的订单只写流水，不扣减 `inventory`，避免对账单重导把库存扣两次。履约路径是「订单管理」建单或改状态。库存本身用库存导入或产品库改库存。
 
 ## 指标口径
 
 | 指标 | 公式 | 备注 |
 | --- | --- | --- |
-| GMV | `sum(orders.payment_amount) where status = paid` | 按 `created_at` 的业务日 |
-| 订单量 | paid 订单数 | |
+| GMV | `sum(orders.payment_amount) where status in (paid, shipped, completed)` | 按 `created_at` 的业务日 |
+| 订单量 | 上述状态的订单数 | |
 | 客单价 | GMV / 订单量 | |
 | 退款率 | `sum(refund_amount) / GMV` | 含部分退 |
 | 毛利 | `sum(item.payment_amount - item.quantity * product.cost) - 对应退款` | V1 用实付减成本 |

@@ -27,13 +27,24 @@ def _row(r) -> dict:
 
 
 @router.get("/api/sops")
-def list_sops(user: dict = Depends(require_perm("knowledge.read")), db: Session = Depends(get_db)):
-    rows = db.execute(text("SELECT * FROM sops ORDER BY id DESC")).mappings().all()
+def list_sops(q: str = "", user: dict = Depends(require_perm("knowledge.read")), db: Session = Depends(get_db)):
+    like = f"%{q.strip()}%" if q.strip() else None
+    rows = db.execute(
+        text(
+            """
+            SELECT * FROM sops
+            WHERE CAST(:q AS TEXT) IS NULL
+               OR title ILIKE :q OR stage ILIKE :q OR steps ILIKE :q OR script ILIKE :q OR notes ILIKE :q
+            ORDER BY id DESC
+            """
+        ),
+        {"q": like},
+    ).mappings().all()
     return {"items": [_row(r) for r in rows]}
 
 
 @router.post("/api/sops")
-def create_sop(body: SopIn, user: dict = Depends(require_perm("knowledge.read")), db: Session = Depends(get_db)):
+def create_sop(body: SopIn, user: dict = Depends(require_perm("data.import")), db: Session = Depends(get_db)):
     if not body.title.strip():
         raise HTTPException(400, "标题不能空")
     row = db.execute(
@@ -51,7 +62,7 @@ def create_sop(body: SopIn, user: dict = Depends(require_perm("knowledge.read"))
 
 
 @router.patch("/api/sops/{sop_id}")
-def update_sop(sop_id: int, body: SopIn, user: dict = Depends(require_perm("knowledge.read")), db: Session = Depends(get_db)):
+def update_sop(sop_id: int, body: SopIn, user: dict = Depends(require_perm("data.import")), db: Session = Depends(get_db)):
     if not body.title.strip():
         raise HTTPException(400, "标题不能空")
     row = db.execute(text("SELECT id FROM sops WHERE id = :id"), {"id": sop_id}).first()
@@ -72,7 +83,7 @@ def update_sop(sop_id: int, body: SopIn, user: dict = Depends(require_perm("know
 
 
 @router.delete("/api/sops/{sop_id}")
-def delete_sop(sop_id: int, user: dict = Depends(require_perm("knowledge.read")), db: Session = Depends(get_db)):
+def delete_sop(sop_id: int, user: dict = Depends(require_perm("data.import")), db: Session = Depends(get_db)):
     row = db.execute(text("SELECT id FROM sops WHERE id = :id"), {"id": sop_id}).first()
     if not row:
         raise HTTPException(404, "SOP 不存在")

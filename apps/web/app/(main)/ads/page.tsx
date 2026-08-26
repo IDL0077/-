@@ -1,15 +1,17 @@
 "use client";
 
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { FormEvent, Suspense, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { api } from "@/lib/api";
 import { useMe } from "@/lib/role";
 import { useRefresh } from "@/lib/refresh";
 import { money } from "@/lib/format";
 import { PageHeader } from "@/components/PageHeader";
+import { Modal, PageShell, field } from "@/components/ui";
 
 type Camp = { id: string; name: string; product_name: string; daily_budget: number; cost: number; gmv: number; roas: number };
 type Ads = { campaigns?: Camp[]; summary?: { cost: number; gmv: number; roas: number } };
+type SortKey = "daily_budget" | "cost" | "gmv" | "roas" | "name";
 
 function AdsInner() {
   const me = useMe();
@@ -17,70 +19,140 @@ function AdsInner() {
   const search = useSearchParams();
   const campaignId = search.get("campaign");
   const [data, setData] = useState<Ads | null>(null);
-  const [managed, setManaged] = useState<{ id: string; name: string; status: string; product_id: string }[]>([]);
+  const [managed, setManaged] = useState<{ id: string; name: string; status: string; product_id: string; product_name?: string; daily_budget?: number; cost?: number; gmv?: number; roas?: number }[]>([]);
+  const [products, setProducts] = useState<{ id: string; name: string }[]>([]);
   const [error, setError] = useState("");
-  const canManage = me.permissions.includes("ads.propose_budget");
+  const [sortKey, setSortKey] = useState<SortKey>("roas");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  const [creating, setCreating] = useState(false);
+  const [form, setForm] = useState({ id: "", name: "", product_id: "", daily_budget: "" });
+  const [createError, setCreateError] = useState("");
+  const canCreate = me.permissions.includes("ads.propose_budget") && !me.permissions.includes("data.summary_only");
+  const canManage = canCreate;
 
-  useEffect(() => {
+  function reload() {
     api<Ads>("/api/analyze/ads")
       .then(setData)
       .catch((e) => setError(e.message));
-    if (canManage) {
-      api<{ items: { id: string; name: string; status: string; product_id: string }[] }>("/api/campaigns")
-        .then((d) => setManaged(d.items || []))
-        .catch(() => setManaged([]));
-    }
+    api<{ items: { id: string; name: string; status: string; product_id: string; product_name?: string; daily_budget?: number; cost?: number; gmv?: number; roas?: number }[] }>("/api/campaigns")
+      .then((d) => setManaged(d.items || []))
+      .catch(() => setManaged([]));
+  }
+
+  useEffect(() => {
+    reload();
+    api<{ items: { id: string; name: string }[] }>("/api/catalog/products")
+      .then((d) => {
+        setProducts(d.items);
+        setForm((f) => ({ ...f, product_id: f.product_id || d.items[0]?.id || "" }));
+      })
+      .catch(() => setProducts([]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [me.role, tick]);
 
-  const camps = data?.campaigns || [];
-  const cost = data?.summary?.cost ?? camps.reduce((s, c) => s + c.cost, 0);
-  const gmv = data?.summary?.gmv ?? camps.reduce((s, c) => s + c.gmv, 0);
-  const roas = data?.summary?.roas ?? (cost ? gmv / cost : 0);
+  const camps = useMemo(() => {
+    const byId = new Map<string, Camp>();
+    for (const c of data?.campaigns || []) byId.set(c.id, c);
+    for (const m of managed) {
+      if (!byId.has(m.id)) {
+        byId.set(m.id, {
+          id: m.id,
+          name: m.name,
+          product_name: m.product_name || "",
+          daily_budget: Number(m.daily_budget || 0),
+          cost: Number(m.cost || 0),
+          gmv: Number(m.gmv || 0),
+          roas: Number(m.roas || 0),
+        });
+      }
+    }
+    const list = [...byId.values()];
+    list.sort((a, b) => {
+      const av = sortKey === "name" ? a.name : Number(a[sortKey] || 0);
+      const bv = sortKey === "name" ? b.name : Number(b[sortKey] || 0);
+      if (av < bv) return sortDir === "asc" ? -1 : 1;
+      if (av > bv) return sortDir === "asc" ? 1 : -1;
+      return 0;
+    });
+    return list;
+  }, [data, managed, sortKey, sortDir]);
+
   const picked = useMemo(() => camps.find((c) => c.id === campaignId), [camps, campaignId]);
 
-  if (error) return <div className="p-6 text-red-600">{error}</div>;
-  if (!data) return <div className="p-6 text-slate-400">加载广告分析…</div>;
+  function toggleSort(key: SortKey) {
+    if (sortKey === key) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    else {
+      setSortKey(key);
+      setSortDir("desc");
+    }
+  }
+
+  function sortMark(key: SortKey) {
+    if (sortKey !== key) return "";
+    return sortDir === "asc" ? " ↑" : " ↓";
+  }
+
+  async function createCamp(e: FormEvent) {
+    e.preventDefault();
+    setCreateError("");
+    try {
+      await api("/api/campaigns", {
+        method: "POST",
+        body: JSON.stringify({
+          id: form.id.trim(),
+          name: form.name.trim(),
+          product_id: form.product_id,
+          daily_budget: Number(form.daily_budget) || 1,
+          status: "active",
+        }),
+      });
+      setCreating(false);
+      setForm({ id: "", name: "", product_id: products[0]?.id || "", daily_budget: "" });
+      reload();
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : "创建失败");
+    }
+  }
+
+  if (error && !data && managed.length === 0) return <div className="p-6 text-red-600">{error}</div>;
+
+  const th = (key: SortKey, label: string) => (
+    <th className="cursor-pointer px-3 py-2 font-medium hover:text-blue-700" onClick={() => toggleSort(key)}>
+      {label}
+      {sortMark(key)}
+    </th>
+  );
 
   return (
-    <div className="space-y-5 p-6">
+    <PageShell>
       <PageHeader
         title="广告分析"
-        subtitle="近 5 日计划效率。改预算走审批。投手可暂停/启用计划，或新建计划（新计划暂无日统计）。"
+        subtitle="点表头对日预算、消耗、GMV、ROAS 升降排序。"
+        actions={
+          canCreate ? (
+            <button type="button" className="rounded-lg bg-blue-600 px-3 py-2 text-sm text-white" onClick={() => setCreating(true)}>
+              新建计划
+            </button>
+          ) : null
+        }
       />
-      <div className="grid grid-cols-3 gap-3">
-        <div className="rounded-xl border bg-white p-4 shadow-sm">
-          <div className="text-xs text-slate-500">消耗</div>
-          <div className="mt-1 text-xl font-semibold">¥{money(cost)}</div>
-        </div>
-        <div className="rounded-xl border bg-white p-4 shadow-sm">
-          <div className="text-xs text-slate-500">带来 GMV</div>
-          <div className="mt-1 text-xl font-semibold">¥{money(gmv)}</div>
-        </div>
-        <div className="rounded-xl border bg-white p-4 shadow-sm">
-          <div className="text-xs text-slate-500">ROAS</div>
-          <div className={`mt-1 text-xl font-semibold ${roas < 2 ? "text-red-600" : "text-emerald-700"}`}>
-            {roas.toFixed(2)}
-          </div>
-        </div>
-      </div>
       {picked ? (
-        <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-slate-700">
+        <div className="mb-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-slate-700">
           已定位计划 <span className="font-mono font-semibold">{picked.id}</span> · {picked.name}
-          {" · "}ROAS {picked.roas.toFixed(2)} · 消耗 ¥{money(picked.cost)}
         </div>
       ) : null}
       {camps.length ? (
-        <section id="campaigns" className="overflow-hidden rounded-xl border bg-white shadow-sm">
-          <h2 className="border-b px-4 py-3 text-sm font-semibold">计划明细（ROAS 由低到高）</h2>
+        <section className="overflow-hidden rounded-xl border bg-white shadow-sm">
+          <h2 className="border-b px-4 py-3 text-sm font-semibold">计划明细</h2>
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-left text-xs text-slate-500">
               <tr>
-                <th className="px-3 py-2 font-medium">计划</th>
+                {th("name", "计划")}
                 <th className="px-3 py-2 font-medium">商品</th>
-                <th className="px-3 py-2 font-medium">日预算</th>
-                <th className="px-3 py-2 font-medium">消耗</th>
-                <th className="px-3 py-2 font-medium">GMV</th>
-                <th className="px-3 py-2 font-medium">ROAS</th>
+                {th("daily_budget", "日预算")}
+                {th("cost", "消耗")}
+                {th("gmv", "GMV")}
+                {th("roas", "ROAS")}
                 {canManage ? <th className="px-3 py-2 font-medium"></th> : null}
               </tr>
             </thead>
@@ -95,9 +167,7 @@ function AdsInner() {
                   <td className="px-3 py-2">¥{money(c.daily_budget)}</td>
                   <td className="px-3 py-2">¥{money(c.cost)}</td>
                   <td className="px-3 py-2">¥{money(c.gmv)}</td>
-                  <td className={`px-3 py-2 font-semibold ${c.roas < 2 ? "text-red-600" : "text-emerald-700"}`}>
-                    {c.roas.toFixed(2)}
-                  </td>
+                  <td className={`px-3 py-2 font-semibold ${c.roas < 2 ? "text-red-600" : "text-emerald-700"}`}>{c.roas.toFixed(2)}</td>
                   {canManage ? (
                     <td className="px-3 py-2">
                       <button
@@ -106,8 +176,12 @@ function AdsInner() {
                         onClick={async () => {
                           const row = managed.find((m) => m.id === c.id);
                           const next = row?.status === "paused" ? "active" : "paused";
-                          await api(`/api/campaigns/${c.id}`, { method: "PATCH", body: JSON.stringify({ status: next }) });
-                          api<{ items: { id: string; name: string; status: string; product_id: string }[] }>("/api/campaigns").then((d) => setManaged(d.items || []));
+                          try {
+                            await api(`/api/campaigns/${c.id}`, { method: "PATCH", body: JSON.stringify({ status: next }) });
+                            reload();
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : "更新失败");
+                          }
                         }}
                       >
                         {managed.find((m) => m.id === c.id)?.status === "paused" ? "启用" : "暂停"}
@@ -120,14 +194,25 @@ function AdsInner() {
           </table>
         </section>
       ) : (
-        <p className="rounded-xl border bg-white p-4 text-sm text-slate-500 shadow-sm">
-          当前身份只看投放汇总，不下钻计划行。需要改预算请让投手提报、主管审批。
-        </p>
+        <p className="rounded-xl border bg-white p-4 text-sm text-slate-500 shadow-sm">暂无计划。投手可用右上角新建。</p>
       )}
-      {canManage && managed.length ? (
-        <p className="text-xs text-slate-500">暂停只改计划状态，不改日预算；预算仍须审批。</p>
-      ) : null}
-    </div>
+      <Modal open={creating} title="新建广告计划" onClose={() => setCreating(false)}>
+        <form onSubmit={createCamp} className="space-y-2 text-sm">
+          <input className={field} placeholder="计划编码（可空，自动生成）" value={form.id} onChange={(e) => setForm({ ...form, id: e.target.value })} />
+          <input className={field} placeholder="计划名称" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          <select className={field} value={form.product_id} onChange={(e) => setForm({ ...form, product_id: e.target.value })}>
+            {products.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} ({p.id})
+              </option>
+            ))}
+          </select>
+          <input className={field} placeholder="日预算" value={form.daily_budget} onChange={(e) => setForm({ ...form, daily_budget: e.target.value })} />
+          {createError ? <p className="text-red-600">{createError}</p> : null}
+          <button className="rounded-lg bg-blue-600 px-3 py-2 text-white">创建</button>
+        </form>
+      </Modal>
+    </PageShell>
   );
 }
 

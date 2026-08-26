@@ -39,9 +39,9 @@ E-Commerce Copilot 是给品牌/店铺内部运营团队用的 AI 工作台，�
 
 ## V2
 
-MCP 接外部系统、LangSmith、真实平台开放接口（需商家授权，不是爬虫）。
+方向：MCP 接外部系统、LangSmith、真实平台开放接口（需商家授权，不是爬虫）。
 
-CSV 导入在「产品库 → 导入」落地（主管 `data.import`）。产品库列表展示全量 SKU。
+当前底座与下一轮见 [docs/v2-scope.md](v2-scope.md)。工作台「平台连接」可登记开放平台应用；助手 Trace 在配置 LangSmith 后显示外链。
 
 ## 演示账号
 

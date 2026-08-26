@@ -17,6 +17,7 @@ function Shell({ children }: { children: React.ReactNode }) {
   const { tick, bump } = useRefresh();
   const pathname = usePathname();
   const hideRail = pathname === "/assistant";
+  const [copilotOpen, setCopilotOpen] = useState(false);
 
   const load = useCallback(() => {
     setBootError("");
@@ -41,6 +42,22 @@ function Shell({ children }: { children: React.ReactNode }) {
     load();
   }, [load, tick]);
 
+  useEffect(() => {
+    const go = () => document.getElementById("main-scroll")?.scrollTo({ top: 0, left: 0, behavior: "auto" });
+    go();
+    const frame = requestAnimationFrame(go);
+    return () => cancelAnimationFrame(frame);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!copilotOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCopilotOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [copilotOpen]);
+
   if (!me) {
     return (
       <div className="grid min-h-screen place-items-center p-6 text-center">
@@ -64,11 +81,34 @@ function Shell({ children }: { children: React.ReactNode }) {
   return (
     <MeProvider me={me}>
       <div className="flex h-screen flex-col bg-[#f3f5f9]">
-        <Topbar me={me} businessDate={date} onRefresh={bump} />
+        <Topbar
+          me={me}
+          businessDate={date}
+          onRefresh={bump}
+          copilotOpen={copilotOpen}
+          onToggleCopilot={() => setCopilotOpen((v) => !v)}
+          showCopilot={!hideRail}
+        />
         <div className="flex min-h-0 flex-1">
           <Sidebar me={me} />
-          <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">{children}</main>
-          {hideRail ? null : <RightRail refreshKey={tick} />}
+          <main
+            id="main-scroll"
+            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto"
+            style={{ overflowAnchor: "none" }}
+          >
+            {children}
+          </main>
+          {hideRail ? null : (
+            <div
+              className="copilot-drawer flex min-h-0 shrink-0 flex-col border-l border-slate-200 bg-white"
+              data-open={copilotOpen ? "true" : "false"}
+              aria-hidden={!copilotOpen}
+            >
+              <div className="copilot-drawer-inner flex h-full min-h-0 flex-col" inert={copilotOpen ? undefined : true}>
+                <RightRail refreshKey={tick} onClose={() => setCopilotOpen(false)} />
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </MeProvider>

@@ -5,8 +5,9 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.security import get_db, require_perm
+from app.security import forbid_summary, get_db, require_perm
 from app.services.audit import write_audit
+from app.services.review_nlp import top_keywords
 
 router = APIRouter(prefix="/api/reviews", tags=["reviews"])
 
@@ -23,6 +24,60 @@ def _row(r) -> dict:
     return d
 
 
+@router.get("/stats")
+def review_stats(user: dict = Depends(require_perm("reviews.read")), db: Session = Depends(get_db)):
+    rows = db.execute(
+        text(
+            """
+            SELECT r.product_id, p.name AS product_name, r.rating, r.content
+            FROM reviews r
+            JOIN products p ON p.id = r.product_id
+            """
+        )
+    ).mappings().all()
+    stars = {n: 0 for n in range(1, 6)}
+    by_product: dict[str, dict] = {}
+    all_texts: list[str] = []
+    for r in rows:
+        rating = int(r["rating"] or 0)
+        if rating in stars:
+            stars[rating] += 1
+        pid = r["product_id"]
+        bucket = by_product.setdefault(
+            pid,
+            {"product_id": pid, "product_name": r["product_name"], "count": 0, "sum": 0, "stars": {n: 0 for n in range(1, 6)}, "texts": []},
+        )
+        bucket["count"] += 1
+        bucket["sum"] += rating
+        if rating in bucket["stars"]:
+            bucket["stars"][rating] += 1
+        if r["content"]:
+            bucket["texts"].append(r["content"])
+            all_texts.append(r["content"])
+    products = []
+    for item in by_product.values():
+        avg = round(item["sum"] / item["count"], 2) if item["count"] else 0
+        products.append(
+            {
+                "product_id": item["product_id"],
+                "product_name": item["product_name"],
+                "count": item["count"],
+                "avg": avg,
+                "stars": [{"label": f"{n}星", "value": item["stars"][n]} for n in range(1, 6)],
+                "keywords": top_keywords(item["texts"], 6),
+            }
+        )
+    ranked = sorted(products, key=lambda x: (x["avg"], x["count"]), reverse=True)
+    return {
+        "total": len(rows),
+        "stars": [{"label": f"{n}星", "value": stars[n]} for n in range(1, 6)],
+        "keywords": top_keywords(all_texts, 10),
+        "high": [p for p in ranked if p["count"] >= 1][:8],
+        "low": list(reversed([p for p in ranked if p["count"] >= 1][-8:])),
+        "products": ranked,
+    }
+
+
 @router.get("")
 def list_reviews(
     q: str = "",
@@ -32,13 +87,13 @@ def list_reviews(
     db: Session = Depends(get_db),
 ):
     like = f"%{q.strip()}%" if q.strip() else None
-    summary_only = "data.summary_only" in user["permissions"]
+    if "data.summary_only" in user["permissions"]:
+        return {"items": [], "note": "管理层只看评价汇总，不下钻评论文本。"}
     rows = db.execute(
         text(
             """
             SELECT r.id, r.product_id, p.name AS product_name, r.rating, r.content,
-                   r.reply, r.replied_at, r.created_at,
-                   CASE WHEN :hide THEN NULL ELSE r.customer_id END AS customer_id
+                   r.reply, r.replied_at, r.created_at, r.customer_id
             FROM reviews r
             JOIN products p ON p.id = r.product_id
             WHERE (CAST(:pid AS TEXT) IS NULL OR r.product_id = :pid)
@@ -48,7 +103,7 @@ def list_reviews(
             LIMIT 80
             """
         ),
-        {"pid": product_id or None, "rating": rating, "q": like, "hide": summary_only},
+        {"pid": product_id or None, "rating": rating, "q": like},
     ).mappings().all()
     return {"items": [_row(r) for r in rows]}
 
@@ -60,8 +115,7 @@ def reply_review(
     user: dict = Depends(require_perm("reviews.read")),
     db: Session = Depends(get_db),
 ):
-    if "data.summary_only" in user["permissions"]:
-        raise HTTPException(403, "管理层不能回复评价")
+    forbid_summary(user, "回复评价")
     if not body.reply.strip():
         raise HTTPException(400, "回复不能空")
     row = db.execute(text("SELECT id FROM reviews WHERE id = :id"), {"id": review_id}).first()

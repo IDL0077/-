@@ -2,7 +2,9 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { useMe } from "@/lib/role";
 import { PageHeader } from "@/components/PageHeader";
+import { Modal, PageShell, ScrollCard, field } from "@/components/ui";
 
 type Lead = {
   id: number;
@@ -27,12 +29,14 @@ const STAGES = [
   { id: "invalid", label: "无效" },
 ];
 const empty = { name: "", company: "", contact: "", stage: "new", potential: "medium", channel: "", city: "", note: "", next_follow_at: "" };
-const field = "w-full rounded-lg border px-3 py-2";
 
 export default function CrmPage() {
+  const me = useMe();
+  const canWrite = me.permissions.includes("customers.read") && !me.permissions.includes("data.summary_only");
   const [stage, setStage] = useState("all");
   const [items, setItems] = useState<Lead[]>([]);
   const [form, setForm] = useState(empty);
+  const [creating, setCreating] = useState(false);
   const [picked, setPicked] = useState<Lead | null>(null);
   const [edit, setEdit] = useState(empty);
   const [follows, setFollows] = useState<Follow[]>([]);
@@ -41,6 +45,7 @@ export default function CrmPage() {
   const [cal, setCal] = useState<Lead[]>([]);
   const [error, setError] = useState("");
   const [hint, setHint] = useState("");
+  const [q, setQ] = useState("");
 
   function load(st = stage) {
     api<{ items: Lead[] }>(`/api/crm/leads${st === "all" ? "" : `?stage=${st}`}`)
@@ -84,55 +89,92 @@ export default function CrmPage() {
   async function create(e: FormEvent) {
     e.preventDefault();
     if (!form.name.trim()) return;
-    await api("/api/crm/leads", {
-      method: "POST",
-      body: JSON.stringify({ ...form, next_follow_at: form.next_follow_at || null }),
-    });
-    setForm(empty);
-    setHint("已新建线索。");
-    load();
+    setError("");
+    try {
+      await api("/api/crm/leads", {
+        method: "POST",
+        body: JSON.stringify({ ...form, next_follow_at: form.next_follow_at || null }),
+      });
+      setForm(empty);
+      setCreating(false);
+      setHint("已新建线索。");
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "新建失败");
+    }
   }
 
   async function saveEdit(e: FormEvent) {
     e.preventDefault();
     if (!picked) return;
-    await api(`/api/crm/leads/${picked.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ ...edit, next_follow_at: edit.next_follow_at || null }),
-    });
-    setHint("已保存线索。");
-    load();
-    api<{ items: Follow[] }>(`/api/crm/leads/${picked.id}/followups`).then((d) => setFollows(d.items));
+    setError("");
+    try {
+      await api(`/api/crm/leads/${picked.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ ...edit, next_follow_at: edit.next_follow_at || null }),
+      });
+      setHint("已保存线索。");
+      load();
+      api<{ items: Follow[] }>(`/api/crm/leads/${picked.id}/followups`).then((d) => setFollows(d.items));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "保存失败");
+    }
   }
 
   async function removeLead() {
     if (!picked) return;
     if (!window.confirm(`删除线索 ${picked.name}？跟进记录会一起删。`)) return;
-    await api(`/api/crm/leads/${picked.id}`, { method: "DELETE" });
-    setPicked(null);
-    setHint("已删除线索。");
-    load();
+    setError("");
+    try {
+      await api(`/api/crm/leads/${picked.id}`, { method: "DELETE" });
+      setPicked(null);
+      setHint("已删除线索。");
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "删除失败");
+    }
   }
 
   async function addFollow(e: FormEvent) {
     e.preventDefault();
     if (!picked || !note.trim()) return;
-    await api(`/api/crm/leads/${picked.id}/followups`, {
-      method: "POST",
-      body: JSON.stringify({ content: note, next_at: nextAt || null }),
-    });
-    setNote("");
-    setNextAt("");
-    open({ ...picked, ...edit, id: picked.id });
-    load();
+    setError("");
+    try {
+      await api(`/api/crm/leads/${picked.id}/followups`, {
+        method: "POST",
+        body: JSON.stringify({ content: note, next_at: nextAt || null }),
+      });
+      setNote("");
+      setNextAt("");
+      open({ ...picked, ...edit, id: picked.id });
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "跟进失败");
+    }
   }
 
+  const shown = items.filter((l) => {
+    const t = q.trim();
+    if (!t) return true;
+    return [l.name, l.company, l.city, l.channel, l.contact].some((x) => (x || "").includes(t));
+  });
+
   return (
-    <div className="p-6">
-      <PageHeader title="客户开发" subtitle="渠道 / 团购 / 分销线索。可设下次跟进日。" />
-      {error ? <p className="mb-3 text-sm text-red-600">{error}</p> : null}
-      {hint ? <p className="mb-3 text-sm text-emerald-700">{hint}</p> : null}
-      <div className="mb-4 flex flex-wrap gap-2">
+    <PageShell>
+      <PageHeader
+        title="客户开发"
+        subtitle="点线索看详情。新建用右上角按钮，不会挤开已打开的客户。"
+        actions={
+          canWrite ? (
+          <button type="button" className="rounded-lg bg-blue-600 px-3 py-2 text-sm text-white" onClick={() => setCreating(true)}>
+            新建线索
+          </button>
+          ) : null
+        }
+      />
+      {error ? <p className="mb-2 text-sm text-red-600">{error}</p> : null}
+      {hint ? <p className="mb-2 text-sm text-emerald-700">{hint}</p> : null}
+      <div className="mb-3 flex flex-wrap gap-2">
         {STAGES.map((s) => (
           <button
             key={s.id}
@@ -146,20 +188,28 @@ export default function CrmPage() {
             {s.label}
           </button>
         ))}
+        <input className="rounded-lg border px-3 py-1.5 text-sm" placeholder="搜联系人 / 公司 / 城市" value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
-      <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
-        <section className="overflow-hidden rounded-xl border bg-white shadow-sm">
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
+        <ScrollCard
+          maxH="70vh"
+          header={
+            <div className="px-4 py-3 text-sm font-semibold">
+              线索列表 <span className="font-normal text-slate-400">{shown.length}</span>
+            </div>
+          }
+        >
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-left text-xs text-slate-500">
               <tr>
-                <th className="px-3 py-2 font-medium">线索</th>
-                <th className="px-3 py-2 font-medium">阶段</th>
-                <th className="px-3 py-2 font-medium">潜力</th>
-                <th className="px-3 py-2 font-medium">渠道</th>
+                <th className="sticky top-0 bg-slate-50 px-3 py-2 font-medium">线索</th>
+                <th className="sticky top-0 bg-slate-50 px-3 py-2 font-medium">阶段</th>
+                <th className="sticky top-0 bg-slate-50 px-3 py-2 font-medium">潜力</th>
+                <th className="sticky top-0 bg-slate-50 px-3 py-2 font-medium">渠道</th>
               </tr>
             </thead>
             <tbody>
-              {items.map((l) => (
+              {shown.map((l) => (
                 <tr key={l.id} className={`cursor-pointer border-t hover:bg-slate-50 ${picked?.id === l.id ? "bg-blue-50" : ""}`} onClick={() => open(l)}>
                   <td className="px-3 py-2">
                     <div className="font-medium">{l.name}</div>
@@ -174,43 +224,12 @@ export default function CrmPage() {
               ))}
             </tbody>
           </table>
-        </section>
-        <div className="space-y-4">
-          <form onSubmit={create} className="space-y-2 rounded-xl border bg-white p-4 text-sm shadow-sm">
-            <h2 className="font-semibold">新建线索</h2>
-            <input className={field} placeholder="联系人" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-            <input className={field} placeholder="公司 / 渠道名" value={form.company} onChange={(e) => setForm({ ...form, company: e.target.value })} />
-            <input className={field} placeholder="电话" value={form.contact} onChange={(e) => setForm({ ...form, contact: e.target.value })} />
-            <div className="grid grid-cols-2 gap-2">
-              <select className={field} value={form.stage} onChange={(e) => setForm({ ...form, stage: e.target.value })}>
-                {STAGES.filter((s) => s.id !== "all").map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.label}
-                  </option>
-                ))}
-              </select>
-              <input className={field} placeholder="渠道" value={form.channel} onChange={(e) => setForm({ ...form, channel: e.target.value })} />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <input className={field} placeholder="城市" value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} />
-              <select className={field} value={form.potential} onChange={(e) => setForm({ ...form, potential: e.target.value })}>
-                <option value="high">高潜力</option>
-                <option value="medium">中潜力</option>
-                <option value="low">低潜力</option>
-              </select>
-            </div>
-            <label className="block text-xs text-slate-500">
-              下次跟进
-              <input type="date" className={`${field} mt-1`} value={form.next_follow_at} onChange={(e) => setForm({ ...form, next_follow_at: e.target.value })} />
-            </label>
-            <button type="submit" className="rounded-lg bg-blue-600 px-3 py-2 text-white">
-              保存
-            </button>
-          </form>
+        </ScrollCard>
+        <div className="space-y-3 lg:sticky lg:top-4">
           {picked ? (
             <div className="space-y-3 rounded-xl border bg-white p-4 text-sm shadow-sm">
-              <form onSubmit={saveEdit} className="space-y-2">
-                <h2 className="font-semibold">改线索</h2>
+              <form onSubmit={canWrite ? saveEdit : (e) => e.preventDefault()} className="space-y-2">
+                <h2 className="font-semibold">线索详情</h2>
                 <input className={field} value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} />
                 <input className={field} placeholder="公司" value={edit.company} onChange={(e) => setEdit({ ...edit, company: e.target.value })} />
                 <input className={field} placeholder="电话" value={edit.contact} onChange={(e) => setEdit({ ...edit, contact: e.target.value })} />
@@ -230,16 +249,21 @@ export default function CrmPage() {
                   <input type="date" className={`${field} mt-1`} value={edit.next_follow_at} onChange={(e) => setEdit({ ...edit, next_follow_at: e.target.value })} />
                 </label>
                 <div className="flex gap-2">
+                  {canWrite ? (
+                    <>
                   <button type="submit" className="rounded-lg bg-blue-600 px-3 py-2 text-white">
                     保存修改
                   </button>
                   <button type="button" className="rounded-lg border border-red-200 px-3 py-2 text-red-700" onClick={removeLead}>
                     删除
                   </button>
+                    </>
+                  ) : null}
                 </div>
               </form>
+              {canWrite ? (
               <form onSubmit={addFollow} className="space-y-2">
-                <input className="w-full rounded-lg border px-3 py-2" placeholder="跟进记录" value={note} onChange={(e) => setNote(e.target.value)} />
+                <input className={field} placeholder="跟进记录" value={note} onChange={(e) => setNote(e.target.value)} />
                 <div className="flex gap-2">
                   <input type="date" className="flex-1 rounded-lg border px-3 py-2" value={nextAt} onChange={(e) => setNextAt(e.target.value)} />
                   <button type="submit" className="rounded-lg bg-blue-600 px-3 py-2 text-white">
@@ -247,6 +271,7 @@ export default function CrmPage() {
                   </button>
                 </div>
               </form>
+              ) : null}
               <ul className="space-y-2">
                 {follows.map((f) => (
                   <li key={f.id} className="rounded-lg bg-slate-50 px-3 py-2">
@@ -256,7 +281,9 @@ export default function CrmPage() {
                 ))}
               </ul>
             </div>
-          ) : null}
+          ) : (
+            <div className="rounded-xl border bg-white p-4 text-sm text-slate-500 shadow-sm">点左侧线索查看详情。需要新增请点右上角「新建线索」。</div>
+          )}
           {cal.length ? (
             <div className="rounded-xl border bg-white p-4 text-sm shadow-sm">
               <h2 className="font-semibold">跟进日历</h2>
@@ -271,6 +298,38 @@ export default function CrmPage() {
           ) : null}
         </div>
       </div>
-    </div>
+      <Modal open={creating} title="新建线索" onClose={() => setCreating(false)}>
+        <form onSubmit={create} className="space-y-2 text-sm">
+          <input className={field} placeholder="联系人" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          <input className={field} placeholder="公司 / 渠道名" value={form.company} onChange={(e) => setForm({ ...form, company: e.target.value })} />
+          <input className={field} placeholder="电话" value={form.contact} onChange={(e) => setForm({ ...form, contact: e.target.value })} />
+          <div className="grid grid-cols-2 gap-2">
+            <select className={field} value={form.stage} onChange={(e) => setForm({ ...form, stage: e.target.value })}>
+              {STAGES.filter((s) => s.id !== "all").map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+            <input className={field} placeholder="渠道" value={form.channel} onChange={(e) => setForm({ ...form, channel: e.target.value })} />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <input className={field} placeholder="城市" value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} />
+            <select className={field} value={form.potential} onChange={(e) => setForm({ ...form, potential: e.target.value })}>
+              <option value="high">高潜力</option>
+              <option value="medium">中潜力</option>
+              <option value="low">低潜力</option>
+            </select>
+          </div>
+          <label className="block text-xs text-slate-500">
+            下次跟进
+            <input type="date" className={`${field} mt-1`} value={form.next_follow_at} onChange={(e) => setForm({ ...form, next_follow_at: e.target.value })} />
+          </label>
+          <button type="submit" className="rounded-lg bg-blue-600 px-3 py-2 text-white">
+            保存
+          </button>
+        </form>
+      </Modal>
+    </PageShell>
   );
 }

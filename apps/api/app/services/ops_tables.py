@@ -93,6 +93,35 @@ DDL = [
         created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS platform_connections (
+        id                  SERIAL PRIMARY KEY,
+        platform            TEXT NOT NULL UNIQUE,
+        shop_name           TEXT NOT NULL DEFAULT '',
+        status              TEXT NOT NULL DEFAULT 'disconnected',
+        app_key             TEXT NOT NULL DEFAULT '',
+        credentials_json    JSONB NOT NULL DEFAULT '{}'::jsonb,
+        authorize_state     TEXT,
+        last_sync_at        TIMESTAMPTZ,
+        last_error          TEXT NOT NULL DEFAULT '',
+        created_by          INTEGER REFERENCES staff_users(id),
+        created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS platform_sync_logs (
+        id              SERIAL PRIMARY KEY,
+        platform        TEXT NOT NULL,
+        connection_id   INTEGER REFERENCES platform_connections(id) ON DELETE SET NULL,
+        status          TEXT NOT NULL,
+        message         TEXT NOT NULL DEFAULT '',
+        stats_json      JSONB NOT NULL DEFAULT '{}'::jsonb,
+        created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+    """,
+    "ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS langsmith_url TEXT",
+    "ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS trace_backend TEXT NOT NULL DEFAULT 'local'",
 ]
 
 
@@ -117,6 +146,17 @@ def chunk_text(text: str, size: int = 280) -> list[str]:
 def ensure_ops_tables(db: Session) -> None:
     for stmt in DDL:
         db.execute(text(stmt))
+    db.commit()
+    db.execute(
+        text(
+            """
+            UPDATE orders
+            SET tracking_no = CONCAT('SF', lpad(regexp_replace(id, '\\D', '', 'g'), 12, '0'))
+            WHERE COALESCE(tracking_no, '') = ''
+              AND status IN ('paid', 'shipped', 'completed')
+            """
+        )
+    )
     db.commit()
     _seed_if_empty(db)
     _seed_alerts(db)
@@ -255,8 +295,8 @@ def _seed_traffic(db: Session) -> None:
                    GREATEST(d.paid_gmv - COALESCE(a.ad_gmv, 0), 0)
             FROM (
               SELECT created_at::date AS dt,
-                     COUNT(*) FILTER (WHERE status = 'paid') AS paid_orders,
-                     COALESCE(SUM(payment_amount) FILTER (WHERE status = 'paid'), 0) AS paid_gmv
+                     COUNT(*) FILTER (WHERE status IN ('paid', 'shipped', 'completed')) AS paid_orders,
+                     COALESCE(SUM(payment_amount) FILTER (WHERE status IN ('paid', 'shipped', 'completed')), 0) AS paid_gmv
               FROM orders
               GROUP BY created_at::date
             ) d

@@ -73,4 +73,5 @@
 
 - 权限不足时 Agent 必须明确说明「需要主管审批 / 当前角色不能下钻」，禁止静默失败。
 - 管理层问题一律走汇总 Tool，不返回订单行或用户 PII。
-- 预算写入只能由 `propose_budget_change` 生成待审批单；`execute` 仅在主管批准后由系统调用，模型不能直接改库。
+- REST 列表对 `data.summary_only` 返回空 `items`（订单、产品库成本、CRM、报价、评论文本）；看板 / 销售 / 广告汇总仍可用。
+- 预算调整只能由 `propose_budget_change` 生成待审批单；`execute` 仅在主管批准后由系统调用，模型不能直接改库。工作台「新建计划」由投手/主管直接写入，暂停/启用同样需要 `ads.propose_budget`。

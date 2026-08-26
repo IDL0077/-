@@ -63,7 +63,7 @@ def evaluate_rules(db: Session) -> list[dict]:
                         "name": rule["name"],
                         "metric": metric,
                         "topic": "inventory",
-                        "level": "warn",
+                        "level": "crit",
                         "detail": f"{len(hits)} 个 SKU 可售天数触及阈值，如 {hits[0]['id']}",
                     }
                 )
@@ -76,7 +76,7 @@ def evaluate_rules(db: Session) -> list[dict]:
                         "name": rule["name"],
                         "metric": metric,
                         "topic": "ads",
-                        "level": "warn",
+                        "level": "crit",
                         "detail": f"{len(hits)} 条计划 ROAS 触及阈值，如 {hits[0]['id']}",
                     }
                 )

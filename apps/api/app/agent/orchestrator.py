@@ -13,6 +13,7 @@ from app.agent.graph import run_llm
 from app.agent.subagents import delegations_from_spans
 from app.agent.tools import ToolContext, new_run_id, persist_run
 from app.config import settings
+from app.observability.langsmith import tracing_scope
 
 _CTX: ContextVar[ToolContext] = ContextVar("tool_ctx")
 
@@ -31,13 +32,15 @@ def _build():
     def run_node(state: OrchState) -> dict:
         ctx = _CTX.get()
         msg = state["message"]
-        if settings.llm_api_key:
-            try:
-                answer = run_llm(ctx, msg)
-            except Exception as exc:  # noqa: BLE001
-                answer = run_fallback(ctx, msg) + f"\n\n（模型调用失败，已改用规则分析：{exc}）"
-        else:
-            answer = run_fallback(ctx, msg)
+        with tracing_scope(ctx.run_id) as ls_url:
+            ctx.langsmith_url = ls_url
+            if settings.llm_api_key:
+                try:
+                    answer = run_llm(ctx, msg)
+                except Exception as exc:  # noqa: BLE001
+                    answer = run_fallback(ctx, msg) + f"\n\n（模型调用失败，已改用规则分析：{exc}）"
+            else:
+                answer = run_fallback(ctx, msg)
         return {"answer": answer, "approval_id": ctx.pending_approval_id}
 
     def maybe_interrupt(state: OrchState) -> dict:
@@ -99,6 +102,7 @@ def run_orchestrator(db, user: dict, message: str, thread_id: str | None = None)
             "latency_ms": latency,
             "mode": "llm-supervisor" if settings.llm_api_key else "rules-supervisor",
             "delegations": delegations_from_spans(ctx.spans),
+            "langsmith_url": ctx.langsmith_url,
         }
     finally:
         _CTX.reset(token)

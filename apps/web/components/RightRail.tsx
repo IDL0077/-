@@ -5,20 +5,14 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { useMe } from "@/lib/role";
 
-type Alert = { level: string; title: string; hint: string };
-type Task = { id: number; title: string; priority: string; status: string };
-type Approval = { id: number; action_type: string; requester_name: string };
 type Delegation = { id: string; label: string };
 type Msg = { role: "user" | "assistant"; text: string; pending?: number | null; runId?: string; delegations?: Delegation[] };
 
 type Rail = {
   questions: string[];
-  alerts: Alert[];
-  tasks: Task[];
-  approvals: Approval[];
 };
 
-export function RightRail({ refreshKey }: { refreshKey: number }) {
+export function RightRail({ refreshKey, onClose }: { refreshKey: number; onClose?: () => void }) {
   const me = useMe();
   const [rail, setRail] = useState<Rail | null>(null);
   const [input, setInput] = useState("");
@@ -27,7 +21,7 @@ export function RightRail({ refreshKey }: { refreshKey: number }) {
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    api<Rail>("/api/dashboard/rail").then(setRail).catch(() => setRail({ questions: [], alerts: [], tasks: [], approvals: [] }));
+    api<Rail>("/api/dashboard/rail").then(setRail).catch(() => setRail({ questions: [] }));
   }, [me.role, refreshKey]);
 
   useEffect(() => {
@@ -64,11 +58,22 @@ export function RightRail({ refreshKey }: { refreshKey: number }) {
   }
 
   return (
-    <aside className="flex w-[340px] shrink-0 flex-col border-l bg-white">
-      <div className="flex min-h-0 flex-1 flex-col border-b">
-        <div className="border-b px-4 py-3">
-          <div className="text-sm font-semibold">AI 运营助手</div>
-          <p className="text-xs text-slate-500">编排委派子智能体；改预算走审批。</p>
+    <aside className="flex h-full min-h-0 w-full flex-col bg-white">
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex items-start justify-between gap-2 border-b px-4 py-3">
+          <div>
+            <div className="text-sm font-semibold">店舵 Copilot</div>
+            <p className="text-xs text-slate-500">AI 智能助手 · 改预算走审批。</p>
+          </div>
+          {onClose ? (
+            <button
+              type="button"
+              className="shrink-0 rounded-md px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+              onClick={onClose}
+            >
+              收起
+            </button>
+          ) : null}
         </div>
         <div ref={box} className="min-h-0 flex-1 space-y-2 overflow-auto px-3 py-3">
           {msgs.length === 0 ? (
@@ -130,46 +135,6 @@ export function RightRail({ refreshKey }: { refreshKey: number }) {
           />
           <button className="rounded-md bg-blue-600 px-3 text-xs font-semibold text-white">发送</button>
         </form>
-      </div>
-
-      <div className="max-h-44 overflow-auto border-b px-4 py-3">
-        <div className="mb-2 text-sm font-semibold">待处理事项</div>
-        <ul className="space-y-1.5 text-xs">
-          {(rail?.approvals || []).map((a) => (
-            <li key={`a-${a.id}`}>
-              <Link href="/approvals" className="flex items-center gap-2 text-slate-700 hover:text-blue-700">
-                <span className="rounded bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold text-red-600">审批</span>
-                <span className="truncate">{a.action_type} · {a.requester_name}</span>
-              </Link>
-            </li>
-          ))}
-          {(rail?.tasks || []).slice(0, 4).map((t) => (
-            <li key={`t-${t.id}`}>
-              <Link href="/tasks" className="flex items-center gap-2 text-slate-700 hover:text-blue-700">
-                <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">任务</span>
-                <span className="truncate">{t.title}</span>
-              </Link>
-            </li>
-          ))}
-          {!rail?.approvals?.length && !rail?.tasks?.length ? (
-            <li className="text-slate-400">暂无待办</li>
-          ) : null}
-        </ul>
-      </div>
-
-      <div className="max-h-40 overflow-auto px-4 py-3">
-        <div className="mb-2 text-sm font-semibold">重要提醒</div>
-        <ul className="space-y-1.5 text-xs">
-          {(rail?.alerts || []).slice(0, 4).map((a, i) => (
-            <li key={i} className="leading-5 text-slate-700">
-              <span className={a.level === "warn" ? "font-semibold text-amber-700" : "font-semibold text-emerald-700"}>
-                {a.title}
-              </span>
-              {a.hint ? <div className="text-slate-500">{a.hint}</div> : null}
-            </li>
-          ))}
-          {!rail?.alerts?.length ? <li className="text-slate-400">暂无预警</li> : null}
-        </ul>
       </div>
     </aside>
   );

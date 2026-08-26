@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "E-Commerce Copilot",
+  title: "店舵 Copilot",
   description: "品牌内部电商运营 AI 工作台",
 };
 

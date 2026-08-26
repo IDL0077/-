@@ -37,7 +37,19 @@ def list_approvals(user: dict = Depends(current_user), db: Session = Depends(get
         ),
         {"all": can_all, "uid": user["id"]},
     ).mappings().all()
-    return {"items": [dict(r) for r in rows]}
+    items = []
+    for r in rows:
+        item = dict(r)
+        if hasattr(item.get("created_at"), "isoformat"):
+            item["created_at"] = item["created_at"].isoformat()
+        if hasattr(item.get("reviewed_at"), "isoformat") and item.get("reviewed_at"):
+            item["reviewed_at"] = item["reviewed_at"].isoformat()
+        payload = item.get("payload_json") or {}
+        old_b = float(payload.get("old_budget") or 0)
+        new_b = float(payload.get("new_budget") or 0)
+        item["severity"] = "high" if new_b and old_b and new_b < old_b else "medium"
+        items.append(item)
+    return {"items": items}
 
 
 @router.post("/{approval_id}/approve")

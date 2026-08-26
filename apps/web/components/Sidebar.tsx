@@ -12,7 +12,7 @@ export function Sidebar({ me }: { me: Me }) {
       <div className="flex items-center gap-2 px-4 py-5">
         <span className="grid h-8 w-8 place-items-center rounded-lg bg-blue-500 text-sm font-bold">AI</span>
         <div>
-          <div className="text-sm font-bold leading-tight">电商运营 Copilot</div>
+          <div className="text-sm font-bold leading-tight">店舵 Copilot</div>
           <div className="text-[11px] font-medium text-white">内部经营工作台</div>
         </div>
       </div>

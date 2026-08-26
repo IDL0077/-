@@ -14,7 +14,8 @@ def list_runs(user: dict = Depends(require_perm("traces.read")), db: Session = D
         text(
             """
             SELECT r.id, r.query, r.status, r.latency_ms, r.token_in, r.token_out, r.created_at,
-                   u.name AS user_name
+                   u.name AS user_name,
+                   r.langsmith_url, r.trace_backend
             FROM agent_runs r
             JOIN staff_users u ON u.id = r.user_id
             WHERE (:all = TRUE OR r.user_id = :uid)

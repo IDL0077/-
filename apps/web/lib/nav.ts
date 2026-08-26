@@ -23,10 +23,10 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     title: "经营作业",
     items: [
-      { href: "/crm", label: "客户开发", ready: true, perm: "customers.read", hideFor: ["ads_specialist"] },
-      { href: "/catalog", label: "产品库", ready: true, perm: "products.read" },
-      { href: "/orders-admin", label: "订单管理", ready: true, perm: "orders.read" },
-      { href: "/quotes", label: "智能报价", ready: true, perm: "products.read" },
+      { href: "/crm", label: "客户开发", ready: true, perm: "customers.read", hideFor: ["ads_specialist", "executive"] },
+      { href: "/catalog", label: "产品库", ready: true, perm: "products.read", hideFor: ["executive"] },
+      { href: "/orders-admin", label: "订单管理", ready: true, perm: "orders.read", hideFor: ["executive"] },
+      { href: "/quotes", label: "智能报价", ready: true, perm: "products.read", hideFor: ["executive"] },
       { href: "/reviews", label: "评价管理", ready: true, perm: "reviews.read" },
       { href: "/sops", label: "SOP", ready: true, perm: "knowledge.read" },
       { href: "/knowledge", label: "知识库", ready: true, perm: "knowledge.read" },
@@ -65,6 +65,12 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     title: "系统管理",
     items: [
+      {
+        href: "/integrations",
+        label: "平台连接",
+        ready: true,
+        hideFor: ["operator", "ads_specialist", "product_manager"],
+      },
       {
         href: "/settings",
         label: "权限与系统",

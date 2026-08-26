@@ -11,6 +11,11 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_base_url: str = "https://api.openai.com/v1"
     llm_model: str = "gpt-4o-mini"
+    langsmith_api_key: str = ""
+    langsmith_project: str = "dian-duo-copilot"
+    langsmith_tracing: bool = False
+    mcp_public_url: str = "http://localhost:8000"
+    web_public_url: str = "http://localhost:3000"
 
 
 settings = Settings()

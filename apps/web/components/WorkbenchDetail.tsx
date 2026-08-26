@@ -113,6 +113,17 @@ export function WorkbenchDetail({
   const needProducts = target.type === "product" || target.type === "inventory";
 
   useEffect(() => {
+    const go = () => document.getElementById("main-scroll")?.scrollTo({ top: 0, left: 0, behavior: "auto" });
+    go();
+    const frame = requestAnimationFrame(go);
+    const timer = window.setTimeout(go, 50);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [target]);
+
+  useEffect(() => {
     if (needSales) api<Sales>("/api/analyze/sales").then(setSales).catch(() => setSales({ trend: [], categories: [] }));
     if (needAds) api<Ads>("/api/analyze/ads").then(setAds).catch(() => setAds({ campaigns: [], daily: [] }));
     if (needProducts) api<Products>("/api/analyze/products").then(setProducts).catch(() => setProducts({ rank: [], profit: [], inventory: [] }));

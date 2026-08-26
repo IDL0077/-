@@ -6,8 +6,9 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.security import get_db, require_perm
+from app.security import forbid_summary, get_db, is_summary_only, require_perm
 from app.services.audit import write_audit
+from app.services.commerce import consumes_stock
 
 router = APIRouter(tags=["orders-admin"])
 
@@ -35,6 +36,57 @@ class OrderCreate(BaseModel):
     status: str = "paid"
 
 
+def _order_lines(db: Session, order_id: str):
+    return db.execute(
+        text("SELECT product_id, quantity FROM order_items WHERE order_id = :id"),
+        {"id": order_id},
+    ).mappings().all()
+
+
+def _lock_stock(db: Session, product_id: str) -> int | None:
+    row = db.execute(
+        text("SELECT stock FROM inventory WHERE product_id = :id FOR UPDATE"),
+        {"id": product_id},
+    ).mappings().first()
+    return None if not row else int(row["stock"])
+
+
+def _deduct_stock(db: Session, product_id: str, qty: int) -> None:
+    if qty <= 0:
+        return
+    result = db.execute(
+        text(
+            """
+            UPDATE inventory SET stock = stock - :qty, updated_at = now()
+            WHERE product_id = :id AND stock >= :qty
+            """
+        ),
+        {"qty": qty, "id": product_id},
+    )
+    if result.rowcount:
+        return
+    exists = db.execute(text("SELECT 1 FROM inventory WHERE product_id = :id"), {"id": product_id}).first()
+    if exists:
+        raise HTTPException(400, f"库存不足（{product_id}）")
+
+
+def _apply_stock(db: Session, items, sign: int) -> None:
+    needed: dict[str, int] = {}
+    for it in items:
+        needed[it["product_id"]] = needed.get(it["product_id"], 0) + int(it["quantity"])
+    for pid in sorted(needed):
+        qty = needed[pid]
+        left = _lock_stock(db, pid)
+        if left is None:
+            continue
+        if sign < 0 and left < qty:
+            raise HTTPException(400, f"库存不足（{pid} 剩余 {left}）")
+        db.execute(
+            text("UPDATE inventory SET stock = stock + :d, updated_at = now() WHERE product_id = :id"),
+            {"d": sign * qty, "id": pid},
+        )
+
+
 def _row(r) -> dict:
     d = dict(r)
     for k, v in list(d.items()):
@@ -54,6 +106,8 @@ def list_orders(
     user: dict = Depends(require_perm("orders.read")),
     db: Session = Depends(get_db),
 ):
+    if is_summary_only(user):
+        return {"items": [], "note": "管理层只看订单汇总，不下钻订单行或物流单号。"}
     rows = db.execute(
         text(
             """
@@ -62,7 +116,17 @@ def list_orders(
                    (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count
             FROM orders o
             WHERE (CAST(:st AS TEXT) IS NULL OR o.status = :st)
-              AND (CAST(:q AS TEXT) IS NULL OR o.id ILIKE :q)
+              AND (
+                CAST(:q AS TEXT) IS NULL
+                OR o.id ILIKE :q
+                OR CAST(o.customer_id AS TEXT) ILIKE :q
+                OR COALESCE(o.tracking_no, '') ILIKE :q
+                OR EXISTS (
+                    SELECT 1 FROM order_items oi
+                    JOIN products p ON p.id = oi.product_id
+                    WHERE oi.order_id = o.id AND (p.name ILIKE :q OR p.id ILIKE :q)
+                )
+              )
             ORDER BY o.created_at DESC
             LIMIT 80
             """
@@ -74,15 +138,18 @@ def list_orders(
 
 @router.get("/api/orders-admin/{order_id}")
 def order_detail(order_id: str, user: dict = Depends(require_perm("orders.read")), db: Session = Depends(get_db)):
+    if is_summary_only(user):
+        raise HTTPException(403, "管理层不下钻订单明细")
     head = db.execute(text("SELECT * FROM orders WHERE id = :id"), {"id": order_id}).mappings().first()
     if not head:
         raise HTTPException(404, "订单不存在")
     items = db.execute(
         text(
             """
-            SELECT oi.*, p.name AS product_name
+            SELECT oi.*, p.name AS product_name, i.stock
             FROM order_items oi
             JOIN products p ON p.id = oi.product_id
+            LEFT JOIN inventory i ON i.product_id = p.id
             WHERE oi.order_id = :id
             ORDER BY oi.id
             """
@@ -93,7 +160,9 @@ def order_detail(order_id: str, user: dict = Depends(require_perm("orders.read")
 
 
 @router.post("/api/orders-admin")
-def create_order(body: OrderCreate, user: dict = Depends(require_perm("data.import")), db: Session = Depends(get_db)):
+def create_order(body: OrderCreate, user: dict = Depends(require_perm("orders.read")), db: Session = Depends(get_db)):
+    if "data.summary_only" in user["permissions"]:
+        raise HTTPException(403, "当前身份不能手工建单")
     if body.status not in ORDER_STATUSES:
         raise HTTPException(400, "状态无效")
     if not body.items:
@@ -116,6 +185,8 @@ def create_order(body: OrderCreate, user: dict = Depends(require_perm("data.impo
         cid = row[0]
     lines = []
     total = Decimal("0")
+    needed: dict[str, int] = {}
+    names: dict[str, str] = {}
     for it in body.items:
         if it.quantity <= 0:
             raise HTTPException(400, "数量须大于 0")
@@ -128,11 +199,14 @@ def create_order(body: OrderCreate, user: dict = Depends(require_perm("data.impo
         price = Decimal(str(it.unit_price if it.unit_price is not None else p["price"]))
         pay = (price * it.quantity).quantize(Decimal("0.01"))
         total += pay
-        lines.append((p["id"], it.quantity, price, pay))
-        if body.status == "paid":
-            inv = db.execute(text("SELECT stock FROM inventory WHERE product_id = :id"), {"id": p["id"]}).scalar()
-            if inv is not None and inv < it.quantity:
-                raise HTTPException(400, f"{p['id']} 库存不足")
+        lines.append((p["id"], it.quantity, price, pay, p["name"]))
+        needed[p["id"]] = needed.get(p["id"], 0) + it.quantity
+        names[p["id"]] = p["name"]
+    if consumes_stock(body.status):
+        for pid in sorted(needed):
+            left = _lock_stock(db, pid)
+            if left is not None and left < needed[pid]:
+                raise HTTPException(400, f"{names[pid]} 库存不足（剩余 {left}，本单需要 {needed[pid]}）")
     oid = f"O-MAN-{int(datetime.now(timezone.utc).timestamp())}"
     db.execute(
         text(
@@ -144,7 +218,8 @@ def create_order(body: OrderCreate, user: dict = Depends(require_perm("data.impo
         ),
         {"id": oid, "cid": cid, "st": body.status, "pay": total, "track": body.tracking_no.strip(), "remark": body.remark.strip()},
     )
-    for pid, qty, price, pay in lines:
+    stocks = {}
+    for pid, qty, price, pay, _name in lines:
         db.execute(
             text(
                 """
@@ -154,26 +229,40 @@ def create_order(body: OrderCreate, user: dict = Depends(require_perm("data.impo
             ),
             {"oid": oid, "pid": pid, "qty": qty, "price": price, "pay": pay},
         )
-        if body.status == "paid":
-            db.execute(
-                text("UPDATE inventory SET stock = GREATEST(stock - :qty, 0), updated_at = now() WHERE product_id = :id"),
-                {"qty": qty, "id": pid},
-            )
+    if consumes_stock(body.status):
+        for pid, qty in needed.items():
+            _deduct_stock(db, pid, qty)
+    for pid in needed:
+        left = db.execute(text("SELECT stock FROM inventory WHERE product_id = :id"), {"id": pid}).scalar()
+        stocks[pid] = int(left) if left is not None else None
     write_audit(db, user["id"], "create_order", "order", {"id": oid})
     db.commit()
-    return {"id": oid, "payment_amount": float(total)}
+    return {
+        "id": oid,
+        "payment_amount": float(total),
+        "items": [{"product_id": pid, "product_name": name, "quantity": qty, "stock": stocks.get(pid)} for pid, qty, _price, _pay, name in lines],
+    }
 
 
 @router.patch("/api/orders-admin/{order_id}")
 def patch_order(order_id: str, body: OrderPatch, user: dict = Depends(require_perm("orders.read")), db: Session = Depends(get_db)):
-    head = db.execute(text("SELECT * FROM orders WHERE id = :id"), {"id": order_id}).mappings().first()
+    forbid_summary(user, "改订单")
+    head = db.execute(text("SELECT * FROM orders WHERE id = :id FOR UPDATE"), {"id": order_id}).mappings().first()
     if not head:
         raise HTTPException(404, "订单不存在")
     status = body.status if body.status is not None else head["status"]
     if status not in ORDER_STATUSES:
         raise HTTPException(400, "状态无效")
     tracking = body.tracking_no if body.tracking_no is not None else head.get("tracking_no") or ""
+    if not tracking and status in {"shipped", "completed"}:
+        digits = "".join(ch for ch in order_id if ch.isdigit()) or "0"
+        tracking = f"SF{digits.zfill(12)}"
     remark = body.remark if body.remark is not None else head.get("remark") or ""
+    old_status = head["status"]
+    if consumes_stock(old_status) and not consumes_stock(status):
+        _apply_stock(db, _order_lines(db, order_id), +1)
+    elif not consumes_stock(old_status) and consumes_stock(status):
+        _apply_stock(db, _order_lines(db, order_id), -1)
     db.execute(
         text("UPDATE orders SET status = :st, tracking_no = :t, remark = :r WHERE id = :id"),
         {"st": status, "t": tracking, "r": remark, "id": order_id},
